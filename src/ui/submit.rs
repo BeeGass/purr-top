@@ -2,8 +2,8 @@ use std::{collections::BTreeMap, rc::Rc};
 
 use egui::{
     Align, Align2, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, Modal, Popup,
-    PopupCloseBehavior, Rect, Response, RichText, ScrollArea, Sense, Stroke, StrokeKind, TextEdit,
-    Ui, WidgetInfo, WidgetType, vec2,
+    PopupCloseBehavior, Rect, Response, RichText, Role, ScrollArea, Sense, Stroke, StrokeKind,
+    TextEdit, Ui, WidgetInfo, vec2,
 };
 use purr_top::{
     client::cli::batch_preview,
@@ -296,7 +296,7 @@ impl SubmitForm {
             .corner_radius(12)
             .inner_margin(Margin::symmetric(24, 18))
             .stroke((1., p.border_strong));
-        let id = Id::new("submit-job");
+        let id = Id::unique("submit-job");
         Modal::new(id)
             .area(Modal::default_area(id).fade_in(false))
             .frame(frame)
@@ -491,9 +491,7 @@ impl SubmitForm {
         let hit = hit
             .labelled_by(id)
             .on_hover_cursor(CursorIcon::PointingHand);
-        hit.widget_info(|| {
-            WidgetInfo::labeled(WidgetType::ComboBox, ui.is_enabled(), &self.partition)
-        });
+        hit.widget_info(|| WidgetInfo::labeled(Role::ComboBox, ui.is_enabled(), &self.partition));
         let popup = Popup::from_toggle_button_response(&hit)
             .gap(4.)
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside);
@@ -577,11 +575,11 @@ impl SubmitForm {
                             .add(
                                 TextEdit::singleline(value)
                                     .id_salt(label)
-                                    .frame(false)
+                                    .frame(Frame::NONE)
                                     .font(mono(14.))
                                     .text_color(p.text)
                                     .hint_text(hint)
-                                    .vertical_align(Align::Center)
+                                    .align(Align2::LEFT_CENTER)
                                     .margin(Margin {
                                         left: 0,
                                         right: if memory { 24 } else { 0 },
@@ -662,7 +660,7 @@ impl SubmitForm {
         let mut field = rect;
         if copyable {
             hit.widget_info(|| {
-                WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Copy CLI preview")
+                WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Copy CLI preview")
             });
             if hit.clicked() {
                 ui.ctx().copy_text(review.preview.clone());
@@ -725,8 +723,7 @@ fn quiet_button(ui: &mut Ui, p: Palette, label: &str, width: f32) -> Response {
 fn advanced_options(ui: &mut Ui, p: Palette, expanded: bool, spare: bool) -> Response {
     let title = "Advanced options";
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 32.), Sense::click());
-    response
-        .widget_info(|| WidgetInfo::selected(WidgetType::Button, ui.is_enabled(), expanded, title));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), expanded, title));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(row, 6, p.hover);
     }
@@ -794,7 +791,7 @@ fn input(
         let edit = if multi {
             TextEdit::multiline(value).desired_rows(2).lock_focus(false)
         } else {
-            TextEdit::singleline(value).vertical_align(Align::Center)
+            TextEdit::singleline(value).align(Align2::LEFT_CENTER)
         };
         let command = label == "Command";
         let font = if command {
@@ -877,7 +874,7 @@ fn input(
 
 pub(crate) fn close_button(ui: &mut Ui, p: Palette) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(28., 28.), Sense::click());
-    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), "Close"));
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, ui.is_enabled(), "Close"));
     if response.hovered() || response.has_focus() {
         ui.painter().rect_filled(rect, 6, p.hover);
     }
@@ -894,9 +891,7 @@ pub(crate) fn close_button(ui: &mut Ui, p: Palette) -> Response {
 fn spare_switch(ui: &mut Ui, p: Palette, enabled: bool) -> Response {
     let title = "Run as a GPU guest";
     let (row, response) = ui.allocate_exact_size(vec2(ui.available_width(), 28.), Sense::click());
-    response.widget_info(|| {
-        WidgetInfo::selected(WidgetType::Checkbox, ui.is_enabled(), enabled, title)
-    });
+    response.widget_info(|| WidgetInfo::selected(Role::CheckBox, ui.is_enabled(), enabled, title));
     let track = Rect::from_center_size(row.left_center() + vec2(17., 0.), vec2(34., 20.));
     let color = if enabled { p.button } else { p.border_strong };
     ui.painter().rect_filled(track, 10, color);
@@ -997,8 +992,8 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            ctx.run(input, |ctx| {
-                egui::CentralPanel::default().show(ctx, |ui| {
+            crate::ui::test_frame(&ctx, input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
                     form.preview(ui, Palette::new(false), &review);
                 });
             })
@@ -1013,7 +1008,7 @@ mod tests {
         render(vec![button(true)]);
         let copied = render(vec![button(false)]).platform_output.commands;
         assert!(copied.iter().any(|event| matches!(event,
-            OutputCommand::CopyText(text) if text == &review.preview && !text.contains("session=A"))));
+            OutputCommand::CopyText(text) if text.as_str() == review.preview.as_str() && !text.contains("session=A"))));
     }
 
     #[test]

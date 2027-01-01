@@ -145,33 +145,23 @@ impl eframe::App for Gallery {
         }
     }
 
-    fn update(&mut self, ctx: &Context, _: &mut eframe::Frame) {
-        if let Some(img) = ctx.input(|i| {
-            i.events.iter().find_map(|e| {
-                if let Event::Screenshot { image, .. } = e {
-                    Some(image.clone())
-                } else {
-                    None
-                }
-            })
-        }) {
+    fn ui(&mut self, root: &mut egui::Ui, _: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
+        let capture = Id::unique("native-gallery-image");
+        if let Some(img) = ctx.data_mut(|d| d.remove_temp::<Arc<egui::ColorImage>>(capture)) {
             let png = self.folder.join(format!("{}.png", SCENES[self.scene]));
-            let (width, height) = if SCENES[self.scene] == "mark" {
-                (128, 128)
+            let mark;
+            let image = if SCENES[self.scene] == "mark" {
+                mark = img.region_by_pixels([0, 0], [128, 128]);
+                &mark
             } else {
-                (img.width(), img.height())
+                img.as_ref()
             };
-            let bytes: Vec<_> = img
-                .pixels
-                .chunks_exact(img.width())
-                .take(height)
-                .flat_map(|row| row[..width].iter().flat_map(|pixel| pixel.to_array()))
-                .collect();
             if let Err(error) = image::save_buffer(
                 png,
-                &bytes,
-                width as u32,
-                height as u32,
+                image.as_raw(),
+                image.width() as u32,
+                image.height() as u32,
                 image::ColorType::Rgba8,
             ) {
                 self.failure.send_replace(Some(format!(
@@ -186,6 +176,7 @@ impl eframe::App for Gallery {
             self.frames = 0;
         }
         if self.scene == SCENES.len() {
+            self.failure.send_replace(None);
             ctx.send_viewport_cmd(ViewportCommand::Close);
             return;
         }
@@ -205,7 +196,7 @@ impl eframe::App for Gallery {
                 p.accent,
             );
         } else {
-            self.app.render(ctx);
+            self.app.render(root);
         }
         self.frames += 1;
         if self.frames > 12
@@ -214,7 +205,13 @@ impl eframe::App for Gallery {
             && self.app.queue.data.synced.is_some()
             && (!self.app.queue.drawer_open || self.app.detail.is_some())
         {
-            ctx.send_viewport_cmd(ViewportCommand::Screenshot(Default::default()));
+            let repaint = ctx.clone();
+            ctx.send_viewport_cmd(ViewportCommand::Screenshot(egui::ScreenshotCallback::new(
+                move |image| {
+                    repaint.data_mut(|d| d.insert_temp(capture, image));
+                    repaint.request_repaint();
+                },
+            )));
             self.pending = true;
         }
         ctx.request_repaint_after(Duration::from_millis(25));
@@ -229,7 +226,9 @@ fn render_native_gallery() -> anyhow::Result<()> {
             .ok_or_else(|| anyhow::anyhow!("Set PURR_TOP_SCREENSHOTS"))?,
     );
     std::fs::create_dir_all(&folder)?;
-    let (failure, errors) = tokio::sync::watch::channel(None);
+    let (failure, errors) = tokio::sync::watch::channel(Some(
+        "Gallery closed before all captures were saved".to_owned(),
+    ));
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1240., 780.]),
         event_loop_builder: Some(Box::new(|b| {

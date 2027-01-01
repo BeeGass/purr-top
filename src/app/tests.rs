@@ -69,7 +69,7 @@ impl Window {
             events,
             ..Default::default()
         };
-        self.ctx.run(input, |ctx| self.app.render(ctx))
+        ui::test_frame(&self.ctx, input, |ui| self.app.render(ui))
     }
 
     fn press(&mut self, key: Key, text: &str) {
@@ -224,7 +224,7 @@ fn only_system_mode_tracks_the_reported_desktop_appearance() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(WIDTH, 780.))),
             ..Default::default()
         };
-        drop(w.ctx.run(input, |ctx| w.app.render(ctx)));
+        drop(ui::test_frame(&w.ctx, input, |ui| w.app.render(ui)));
         w.app.applied.0
     };
     assert!(!desktop(&mut w, Some(egui::Theme::Light)));
@@ -283,7 +283,7 @@ fn table_and_monitoring_controls_apply_from_the_page() {
 fn search_consumes_slash_and_suppresses_shortcuts_until_escape() {
     let mut w = Window::new();
     w.press(Key::Slash, "/");
-    assert!(w.ctx.memory(|m| m.has_focus(Id::new(SEARCH))));
+    assert!(w.ctx.memory(|m| m.has_focus(Id::unique(SEARCH))));
     assert!(w.app.queue.filter.search.is_empty());
     for (key, text) in [(Key::N, "n"), (Key::G, "g"), (Key::J, "j")] {
         w.press(key, text);
@@ -293,7 +293,7 @@ fn search_consumes_slash_and_suppresses_shortcuts_until_escape() {
     assert!(w.app.modal.is_none());
     assert!(!w.app.settings.gpu_strip);
     w.press(Key::Escape, "");
-    assert!(!w.ctx.memory(|m| m.has_focus(Id::new(SEARCH))));
+    assert!(!w.ctx.memory(|m| m.has_focus(Id::unique(SEARCH))));
     w.press(Key::G, "g");
     assert!(w.app.settings.gpu_strip);
     w.press(Key::G, "g");

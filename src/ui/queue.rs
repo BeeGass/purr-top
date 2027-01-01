@@ -278,7 +278,7 @@ impl Queue {
             let msg = format!("Offline · Reconnecting…   {reason}");
             let clip = area(16., y, w - 120., 36.);
             fit(ui, clip, &msg, medium(12.), p.ink(Status::Reclaimed), false);
-            ui.interact(clip, Id::new("offline"), Sense::hover())
+            ui.interact(clip, Id::unique("offline"), Sense::hover())
                 .on_hover_text(reason);
             if control(
                 ui,
@@ -299,7 +299,7 @@ impl Queue {
             self.reindex(true)
         }
         let height = ui.ctx().animate_bool_with_time_and_easing(
-            Id::new("gpu-height"),
+            Id::unique("gpu-height"),
             s.gpu_strip,
             if s.reduced_motion || self.instant {
                 0.
@@ -348,7 +348,7 @@ impl Queue {
             && ui
                 .interact(
                     area(0., 0., x + 260., COMMAND_HEIGHT),
-                    Id::new("title-drag"),
+                    Id::unique("title-drag"),
                     Sense::drag(),
                 )
                 .drag_started()
@@ -389,7 +389,7 @@ impl Queue {
         );
         ui.interact(
             area(x + 122., 9., 132., 34.),
-            Id::new("backend"),
+            Id::unique("backend"),
             Sense::hover(),
         )
         .on_hover_text(hint);
@@ -464,7 +464,7 @@ impl Queue {
 
     fn capacity(&self, ui: &mut Ui, p: Palette, s: &mut Settings, r: Rect) {
         let hit = ui
-            .interact(r, Id::new("show-cards"), Sense::click())
+            .interact(r, Id::unique("show-cards"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
             s.gpu_strip = !s.gpu_strip;
@@ -535,7 +535,7 @@ impl Queue {
                             load
                         } else {
                             ui.ctx().animate_value_with_time(
-                                Id::new(("util", &c.node, c.index, status)),
+                                Id::unique(("util", &c.node, c.index, status)),
                                 load,
                                 0.20,
                             )
@@ -606,12 +606,7 @@ impl Queue {
             p.secondary,
         );
         hit.widget_info(|| {
-            WidgetInfo::selected(
-                WidgetType::Checkbox,
-                true,
-                s.gpu_strip,
-                "GPU owners and guests",
-            )
+            WidgetInfo::selected(Role::CheckBox, true, s.gpu_strip, "GPU owners and guests")
         });
         hit.on_hover_text(self.data.gpu_error.clone().or(detail).unwrap_or_else(||format!("{held} of {n} GPUs allocated, {guests} shared with guests.\nShow owners and guests   G")));
     }
@@ -621,7 +616,7 @@ impl Queue {
         let search_w = search.width();
         let top = search.top() - 1.;
         let cy = search.center().y;
-        let id = Id::new(SEARCH);
+        let id = Id::unique(SEARCH);
         if self.focus {
             ui.memory_mut(|m| m.request_focus(id));
             self.focus = false;
@@ -649,9 +644,9 @@ impl Queue {
             field,
             TextEdit::singleline(&mut self.filter.search)
                 .id(id)
-                .frame(false)
+                .frame(Frame::NONE)
                 .margin(egui::Margin::ZERO)
-                .vertical_align(Align::Center)
+                .align(Align2::LEFT_CENTER)
                 .font(regular(12.5))
                 .hint_text(if search_w >= 254. {
                     "Search jobs, users or nodes…"
@@ -692,7 +687,7 @@ impl Queue {
             );
         }
         if ui
-            .interact(search, Id::new("search-background"), Sense::hover())
+            .interact(search, Id::unique("search-background"), Sense::hover())
             .contains_pointer()
             && ui.input(|i| i.pointer.primary_clicked())
             && !field.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
@@ -789,11 +784,9 @@ impl Queue {
             let cy = r.center().y;
             let tab = area(x, cy - 14., w, 28.);
             let hit = ui
-                .interact(tab, Id::new(("scope", name)), Sense::click())
+                .interact(tab, Id::unique(("scope", name)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            hit.widget_info(|| {
-                WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
-            });
+            hit.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
             if selected || hit.hovered() || hit.has_focus() {
                 paint.rect_filled(tab, 5., if selected { p.selected } else { p.hover });
             }
@@ -913,7 +906,7 @@ impl Queue {
                     let on = self.filter.states.contains(&status);
                     let (row, hit) = ui.allocate_exact_size(vec2(216., 30.), Sense::click());
                     hit.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Checkbox, true, on, status.label())
+                        WidgetInfo::selected(Role::CheckBox, true, on, status.label())
                     });
                     let paint = ui.painter();
                     if hit.hovered() || hit.has_focus() || on {
@@ -956,7 +949,7 @@ impl Queue {
             let part = self.filter.partition.as_deref().unwrap_or("All partitions");
             let r = area(partition_x, top, 148., 30.);
             let b = ui
-                .interact(r, Id::new("partition-list"), Sense::click())
+                .interact(r, Id::unique("partition-list"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if b.hovered() || b.has_focus() {
                 painter.rect_filled(r, 5., p.hover);
@@ -1056,7 +1049,7 @@ impl Queue {
         }
         let bounds = area(x + 12., y, available - 10., 32.);
         if fit(ui, bounds, &info, regular(12.), p.secondary, false) {
-            ui.interact(bounds, Id::new("summary"), Sense::hover())
+            ui.interact(bounds, Id::unique("summary"), Sense::hover())
                 .on_hover_text(info);
         }
         action
@@ -1185,7 +1178,7 @@ fn view_popup(ui: &Ui, p: Palette, s: &mut Settings, response: &Response) {
                     ] {
                         let (r, hit) = ui.allocate_exact_size(vec2(316., 27.), Sense::click());
                         hit.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::Checkbox, true, *state, label)
+                            WidgetInfo::selected(Role::CheckBox, true, *state, label)
                         });
                         if hit.hovered() || hit.has_focus() {
                             ui.painter().rect_filled(r, 4., p.hover);

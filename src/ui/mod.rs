@@ -12,8 +12,8 @@ mod table;
 pub(crate) mod theme;
 
 use egui::{
-    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, WidgetType, pos2, vec2,
+    Align2, Color32, CursorIcon, FontId, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use icons::Icon;
 use purr_top::model::Status;
@@ -80,7 +80,7 @@ fn control(
         .on_hover_cursor(CursorIcon::PointingHand);
     resp.widget_info(|| {
         WidgetInfo::labeled(
-            WidgetType::Button,
+            Role::Button,
             ui.is_enabled(),
             if label.is_empty() {
                 format!("{:?}", icon.unwrap_or(Icon::More))
@@ -280,4 +280,15 @@ fn fit(ui: &Ui, r: Rect, text: &str, font: FontId, color: Color32, right: bool) 
 
 fn area(x: f32, y: f32, w: f32, h: f32) -> Rect {
     Rect::from_min_size(pos2(x, y), vec2(w, h))
+}
+
+#[cfg(test)]
+pub(crate) fn test_frame(
+    ctx: &egui::Context,
+    input: egui::RawInput,
+    paint: impl FnMut(&mut Ui),
+) -> egui::FullOutput {
+    let mut output = ctx.run_ui(input, paint);
+    output.textures_delta.clear();
+    output
 }
