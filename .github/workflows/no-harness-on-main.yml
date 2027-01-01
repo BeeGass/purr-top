@@ -17,7 +17,13 @@ jobs:
   no-harness:
     runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2
           persist-credentials: false
-      - run: bash scripts/check_promotion.sh --clean HEAD
+      - name: Check the public file list using the base branch policy
+        env:
+          POLICY_REV: ${{ github.event.pull_request.base.sha || github.sha }}
+        run: |
+          git show "$POLICY_REV:scripts/check_promotion.sh" > "$RUNNER_TEMP/check_promotion.sh"
+          bash "$RUNNER_TEMP/check_promotion.sh" --clean HEAD

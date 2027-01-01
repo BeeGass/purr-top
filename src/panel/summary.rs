@@ -422,6 +422,68 @@ mod tests {
     }
 
     #[test]
+    fn seeded_preview_matches_full_sort() {
+        use JobState::*;
+        const CASES: u64 = 64;
+        let run = match std::env::var("PURR_TOP_QUEUE_RUN") {
+            Ok(value) => value
+                .parse::<u64>()
+                .expect("PURR_TOP_QUEUE_RUN must be a decimal run ID"),
+            Err(std::env::VarError::NotPresent) => 0,
+            Err(error) => panic!("Cannot read PURR_TOP_QUEUE_RUN. {error}"),
+        };
+        let first = run.checked_mul(CASES).expect("Queue seed range overflow");
+        let last = first + (CASES - 1);
+        println!("Checking queue seeds {first} through {last} for run {run}");
+        for seed in first..=last {
+            let mut state = seed;
+            let mut next = || {
+                // Use the high bits of a fixed generator so reruns recreate each row.
+                state = state
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (state >> 32) as u32
+            };
+            let len = next() % 129;
+            let ids = next() % 23 + 1;
+            let canonical = next().is_multiple_of(3);
+            let jobs = (0..len)
+                .map(|position| {
+                    let id = next() % ids;
+                    let task = next() % 7;
+                    let spelling = match (canonical, next() % 8) {
+                        (false, 0) => format!("{id:02}_{task}"),
+                        (false, 1) => format!("{id}_{task:02}"),
+                        (false, 2) => format!("{id}_{task}_1"),
+                        (false, 3) => format!("{id}_4294967295"),
+                        (false, 4) => format!("batch-{id}"),
+                        (_, 5 | 6) => format!("{id}_{task}"),
+                        _ => id.to_string(),
+                    };
+                    let kind = next() % 12;
+                    let state = match kind {
+                        0 | 1 => Pending,
+                        2 => Completed,
+                        3 => Failed,
+                        4 => Preempted,
+                        5 => Reclaimed,
+                        6 => Cancelled,
+                        _ => Running,
+                    };
+                    let mut job = job(&spelling, state);
+                    job.gpu_role = (kind == 7).then_some(GpuRole::SpareGuest);
+                    job.name = format!("seed-{seed}-row-{position}");
+                    job.elapsed_secs = u64::from(next());
+                    job.time_limit_secs = u64::from(next());
+                    job
+                })
+                .collect();
+            check_against_full_sort(jobs);
+        }
+        println!("Verified {CASES} queue snapshots for run {run}");
+    }
+
+    #[test]
     fn bounded_preview_keeps_outside_reservations_across_large_permutations() {
         const COUNT: usize = 1 << 14;
         let jobs = |step: usize| {

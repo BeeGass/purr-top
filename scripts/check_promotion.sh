@@ -112,6 +112,16 @@ promotion_self_test() (
     git commit --quiet -m 'Promote checked changes' -m "Promoted-Dev-Commit: $checked"
     check_dev_promotion candidate dev
 
+    # A clean candidate can merge into a base with unrelated product files.
+    git switch --quiet -c changed-base main
+    printf '%s\n' unexpected > extra.txt
+    git add extra.txt
+    git commit --quiet -m 'Unrelated base change'
+    git merge --quiet --no-ff candidate -m 'Proposed merge'
+    check_clean_tree HEAD
+    expect_failure check_dev_promotion HEAD dev
+    git switch --quiet candidate
+
     git rm --quiet queue.txt
     git commit --quiet -m 'Drop a product path' -m "Promoted-Dev-Commit: $checked"
     expect_failure check_dev_promotion candidate dev
