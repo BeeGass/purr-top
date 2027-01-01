@@ -38,6 +38,24 @@ For data fields and host configuration see the [widget guide](widget.md).
 The HTTP adapter is read-only. Test failures against a live scheduler should
 be investigated separately from mock regressions.
 
+## Formal checks and benchmarks
+
+The required CI check includes both [Lean proofs](../proof/lean/README.md)
+and the [TLC model and Rust replay](../proof/tla/README.md). Use Elan,
+Java 21 and the TLA+ 1.8.0 tools jar. Run these commands from the project
+root after setting `TLA2TOOLS` to the jar's path.
+
+```sh
+bash proof/lean/check.sh
+export INSPECTOR_TRACE="$(mktemp)"
+bash proof/tla/check.sh
+cargo test --locked --bin purr-top inspector::replay::replay_tlc_graph -- --exact --ignored --nocapture
+```
+
+The [benchmark guide](performance.md) gives the release-mode driver and
+defines each measured operation. These opt-in tests require explicit
+inputs and separate commands.
+
 ## Native and scheduler checks
 
 Two opt-in tests exercise external resources. The live check reads the

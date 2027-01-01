@@ -27,7 +27,7 @@ use tokio::{
     time::timeout,
 };
 
-use super::{EventStream, PurrClient};
+use super::{DetailScope, EventStream, PurrClient};
 use crate::model::{GpuSlot, JobDetail, JobFilter, JobRecord, JobSpec, JobState, Status};
 use logs::Follower;
 pub use records::parse_event;
@@ -142,12 +142,89 @@ impl CliPurrClient {
     }
 
     async fn status(&self, id: &str) -> Result<(JobRecord, Value)> {
+        check_id(id)?;
         let response = self.run(&["status", id]).await?;
         let row = records::rows(&response, "jobs")?
             .into_iter()
             .find(|v| records::job_id(v).as_deref() == Some(id))
             .with_context(|| format!("Job {id} missing from purr status"))?;
         Ok((parse_record(&row)?, row))
+    }
+
+    async fn recovered_spec(&self, raw: &Value, record: &JobRecord) -> JobSpec {
+        let mut spec = spec_from_record(raw, record);
+        if let Some(original) = self
+            .invocations
+            .lock()
+            .await
+            .iter()
+            .find(|entry| entry.id == record.id && entry.submitted_at == record.submitted_at)
+        {
+            spec.command.clone_from(&original.command);
+            spec.env.clone_from(&original.env);
+        }
+        spec
+    }
+
+    async fn read_detail(&self, id: &str, scope: Option<DetailScope>) -> Result<JobDetail> {
+        let (mut record, raw) = self.status(id).await?;
+        let spec = self.recovered_spec(&raw, &record).await;
+        let wants = |section| scope.is_none_or(|selected| selected == section);
+        let classify =
+            record.state == JobState::Failed && records::state_name(&raw) == Some("TIMEOUT");
+
+        let overview = async {
+            if !wants(DetailScope::Overview) {
+                return (None, Vec::new());
+            }
+            let explanation = self
+                .run(&["why", id])
+                .await
+                .unwrap_or_else(|error| format!("Explanation unavailable. {error}"));
+            records::explanation(&explanation)
+        };
+        let timeline = async {
+            // Older controllers report GPU idle reclamation as TIMEOUT.
+            // Its event reason is necessary for the common state field.
+            if wants(DetailScope::Timeline) || classify {
+                self.run(&["events", "-j", id]).await.unwrap_or_default()
+            } else {
+                String::new()
+            }
+        };
+        let logs = async {
+            if !wants(DetailScope::Logs) {
+                return Vec::new();
+            }
+            self.tail(id, record.state.is_active())
+                .await
+                .unwrap_or_else(|error| vec![format!("Logs unavailable. {error}")])
+        };
+        let ((why_summary, why_suggestions), event_lines, log_tail) =
+            tokio::join!(overview, timeline, logs);
+        if classify {
+            records::classify_timeouts(std::slice::from_mut(&mut record), &event_lines);
+        }
+        let mut events = Vec::new();
+        if wants(DetailScope::Timeline) {
+            events.extend(
+                event_lines
+                    .lines()
+                    .rev()
+                    .filter_map(|line| parse_event(line).ok())
+                    .filter(|event| event.job_id == id)
+                    .take(128),
+            );
+            events.reverse();
+        }
+        Ok(JobDetail {
+            spec,
+            record,
+            why_summary,
+            why_suggestions,
+            events,
+            log_tail,
+        })
     }
 
     async fn accepted(&self, id: &str) -> Result<JobRecord> {
@@ -351,48 +428,16 @@ impl PurrClient for CliPurrClient {
     }
 
     async fn get_job(&self, job_id: &str) -> Result<JobDetail> {
-        check_id(job_id)?;
-        let (mut record, raw) = self.status(job_id).await?;
-        let mut spec = spec_from_record(&raw, &record);
-        if let Some(original) = self
-            .invocations
-            .lock()
-            .await
-            .iter()
-            .find(|entry| entry.id == record.id && entry.submitted_at == record.submitted_at)
-        {
-            spec.command.clone_from(&original.command);
-            spec.env.clone_from(&original.env);
-        }
-        let why_args = ["why", job_id];
-        let events_args = ["events", "-j", job_id];
-        let (why, events, log) = tokio::join!(
-            self.run(&why_args),
-            self.run(&events_args),
-            self.tail(job_id, record.state.is_active()),
-        );
-        let why = why.unwrap_or_else(|error| format!("Explanation unavailable. {error}"));
-        let (why_summary, why_suggestions) = records::explanation(&why);
-        let events = events.unwrap_or_default();
-        if record.state == JobState::Failed && records::state_name(&raw) == Some("TIMEOUT") {
-            records::classify_timeouts(std::slice::from_mut(&mut record), &events);
-        }
-        let mut events: Vec<_> = events
-            .lines()
-            .rev()
-            .filter_map(|line| parse_event(line).ok())
-            .filter(|event| event.job_id == job_id)
-            .take(128)
-            .collect();
-        events.reverse();
-        Ok(JobDetail {
-            spec,
-            record,
-            why_summary,
-            why_suggestions,
-            events,
-            log_tail: log.unwrap_or_else(|error| vec![format!("Logs unavailable. {error}")]),
-        })
+        self.read_detail(job_id, None).await
+    }
+
+    async fn get_section(&self, job_id: &str, scope: DetailScope) -> Result<JobDetail> {
+        self.read_detail(job_id, Some(scope)).await
+    }
+
+    async fn get_spec(&self, job_id: &str) -> Result<JobSpec> {
+        let (record, raw) = self.status(job_id).await?;
+        Ok(self.recovered_spec(&raw, &record).await)
     }
 
     async fn list_gpus(&self) -> Result<Vec<GpuSlot>> {

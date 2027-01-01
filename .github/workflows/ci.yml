@@ -76,16 +76,20 @@ jobs:
         with:
           command: check licenses sources
 
+  models:
+    uses: ./.github/workflows/models.yml
+
   green:
     if: always()
-    needs: [linux, desktop, licences]
+    needs: [linux, desktop, licences, models]
     runs-on: ubuntu-slim
     env:
       LINUX: ${{ needs.linux.result }}
       DESKTOP: ${{ needs.desktop.result }}
       LICENCES: ${{ needs.licences.result }}
+      MODELS: ${{ needs.models.result }}
     steps:
       - name: Require all checks
         run: |
-          printf 'Linux %s\nDesktop %s\nLicences %s\n' "$LINUX" "$DESKTOP" "$LICENCES"
-          test "$LINUX" = success && test "$DESKTOP" = success && test "$LICENCES" = success
+          printf 'Linux %s\nDesktop %s\nLicences %s\nModels %s\n' "$LINUX" "$DESKTOP" "$LICENCES" "$MODELS"
+          test "$LINUX" = success && test "$DESKTOP" = success && test "$LICENCES" = success && test "$MODELS" = success

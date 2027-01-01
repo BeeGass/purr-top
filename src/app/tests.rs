@@ -88,6 +88,23 @@ impl Window {
         self.frame(vec![event(false)]);
     }
 
+    // Exercise a key between receipts. A full frame could legitimately
+    // replace the test error with a successful background refresh.
+    fn key_only(&mut self, key: Key) {
+        self.ctx.begin_pass(RawInput {
+            events: vec![Event::Key {
+                key,
+                physical_key: Some(key),
+                pressed: true,
+                repeat: false,
+                modifiers: Modifiers::NONE,
+            }],
+            ..Default::default()
+        });
+        self.app.keyboard(&self.ctx);
+        self.ctx.end_pass().textures_delta.clear();
+    }
+
     fn click(&mut self, pos: Pos2) {
         // Hover first so the row's transient controls participate in hit testing.
         self.frame(vec![Event::PointerMoved(pos)]);
@@ -310,14 +327,14 @@ fn moving_selection_updates_open_inspection_and_escape_preserves_selection() {
     assert_eq!(w.app.queue.selected.as_ref(), Some(&second));
     w.press(Key::Enter, "");
     assert!(w.app.queue.drawer_open);
-    assert_eq!(w.app.backend.inspect.borrow().as_ref(), Some(&second));
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&second));
     w.press(Key::ArrowUp, "");
-    assert_eq!(w.app.backend.inspect.borrow().as_ref(), Some(&first));
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&first));
     w.press(Key::K, "k");
     assert_eq!(w.app.queue.selected_index(), Some(0));
     w.press(Key::Escape, "");
     assert!(!w.app.queue.drawer_open);
-    assert!(w.app.backend.inspect.borrow().is_none());
+    assert!(w.app.backend.inspect.selected().is_none());
     assert_eq!(w.app.queue.selected.as_ref(), Some(&first));
 }
 
@@ -328,13 +345,41 @@ fn keyboard_at_queue_edge_preserves_current_inspection() {
     w.app.queue.selected = Some(first.clone());
     w.app.queue.drawer_open = true;
     w.app.detail_error = Some("Could not read job details".into());
-    w.press(Key::ArrowUp, "");
+    w.key_only(Key::ArrowUp);
     assert_eq!(w.app.queue.selected.as_deref(), Some(first.as_str()));
     assert_eq!(
         w.app.detail_error.as_deref(),
         Some("Could not read job details")
     );
-    assert!(w.app.backend.inspect.borrow().is_none());
+    assert!(w.app.backend.inspect.selected().is_none());
+}
+
+#[test]
+fn action_menu_after_filter_change_drops_the_previous_jobs_error() {
+    let mut w = Window::new();
+    let (first, second) = (w.job_id(0), w.job_id(1));
+    w.app.inspect(first);
+    w.app.detail_error = Some("Previous job unavailable".into());
+    w.app.queue.filter.search = second.clone();
+    w.app.queue.reindex(true);
+    assert!(w.app.queue.selected_index().is_none());
+    w.key_only(Key::Period);
+    assert_eq!(w.app.queue.selected.as_ref(), Some(&second));
+    assert!(w.app.detail_error.is_none());
+    assert!(Popup::is_any_open(&w.ctx));
+}
+
+#[test]
+fn inspecting_the_same_row_again_invalidates_its_outstanding_read() {
+    let mut w = Window::new();
+    let first = w.job_id(0);
+    w.app.inspect(first.clone());
+    w.frame(vec![]);
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&first));
+    w.key_only(Key::Enter);
+    assert!(w.app.backend.inspect.selected().is_none());
+    w.frame(vec![]);
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&first));
 }
 
 #[test]

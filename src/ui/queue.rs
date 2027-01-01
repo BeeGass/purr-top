@@ -8,6 +8,7 @@ use purr_top::{
     templates::{Density, Settings},
 };
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -18,6 +19,10 @@ pub(crate) struct Queue {
     pub(crate) data: Arc<Snapshot>,
     pub(crate) selected: Option<String>,
     pub(crate) visible: Vec<usize>,
+    order: super::index::RowOrder,
+    cursor: Cell<Option<Location>>,
+    held_cards: usize,
+    borrowed_cards: usize,
     pub(super) cards: BTreeMap<String, super::table::Placement>,
     pub(super) sort: Column,
     pub(super) descending: bool,
@@ -40,6 +45,12 @@ pub(crate) struct Queue {
 
 pub(crate) const COMMAND_HEIGHT: f32 = 52.;
 pub(crate) const SEARCH: &str = "job-search";
+
+#[derive(Clone, Copy, Default)]
+struct Location {
+    visible: Option<usize>,
+    record: Option<usize>,
+}
 
 struct Cancellation {
     job_id: String,
@@ -66,6 +77,10 @@ impl Queue {
             data: Arc::default(),
             selected: None,
             visible: vec![],
+            order: Default::default(),
+            cursor: Cell::new(None),
+            held_cards: 0,
+            borrowed_cards: 0,
             cards: BTreeMap::new(),
             sort: Column::Id,
             descending: true,
@@ -101,7 +116,14 @@ impl Queue {
         {
             self.cancellation = None;
         }
+        self.order.invalidate_changed(&self.data.jobs, &snap.jobs);
         self.cards = super::table::assignments(&snap.gpus);
+        self.held_cards = 0;
+        self.borrowed_cards = 0;
+        for card in &snap.gpus {
+            self.held_cards += usize::from(card.owner_job.is_some() || card.guest_job.is_some());
+            self.borrowed_cards += usize::from(card.guest_job.is_some());
+        }
         self.data = snap;
         self.offline = None;
         self.cpus = 0;
@@ -112,7 +134,9 @@ impl Queue {
         let day = chrono::Utc::now().timestamp() - 86400;
         self.reclaimed.retain(|_, at| *at >= day);
         for j in &self.data.jobs {
-            self.partitions.insert(j.partition.clone());
+            if !self.partitions.contains(&j.partition) {
+                self.partitions.insert(j.partition.clone());
+            }
             if j.state == JobState::Running {
                 self.active += 1;
                 self.guests += usize::from(j.status() == Status::Guest);
@@ -132,26 +156,20 @@ impl Queue {
     }
 
     pub(crate) fn reindex(&mut self, reset: bool) {
+        self.cursor.set(None);
         let jobs = &self.data.jobs;
-        self.visible.clear();
-        // Scope counts describe the current search and partition before applying states.
+        // Count states across the current query before applying the state filter.
         self.counts.fill(0);
-        let query = JobFilter {
-            search: self.filter.search.clone(),
-            partition: self.filter.partition.clone(),
-            ..Default::default()
-        };
-        for (i, j) in jobs.iter().enumerate() {
-            if query.matches(j) {
-                self.counts[j.status() as usize] += 1;
-                if self.filter.states.is_empty() || self.filter.states.contains(&j.status()) {
-                    self.visible.push(i)
+        let all = self.filter.partition.is_none() && self.filter.search.trim().is_empty();
+        self.order
+            .filter_into(jobs, self.sort, self.descending, &mut self.visible, |job| {
+                if !all && !self.filter.in_scope(job) {
+                    return false;
                 }
-            }
-        }
-        self.visible.sort_unstable_by(|&a, &b| {
-            compare_jobs(&jobs[a], &jobs[b], self.sort, self.descending)
-        });
+                let status = job.status();
+                self.counts[status as usize] += 1;
+                self.filter.states.is_empty() || self.filter.states.contains(&status)
+            });
         if reset {
             self.reveal = true;
             self.cancellation = None;
@@ -161,11 +179,38 @@ impl Queue {
         }
     }
 
-    pub(crate) fn selected_index(&self) -> Option<usize> {
-        let selected = self.selected.as_ref()?;
-        self.visible
+    pub(crate) fn select(&mut self, id: String) {
+        self.selected = Some(id);
+        self.cursor.set(None);
+    }
+
+    // Cache both kinds of miss. A job hidden by a filter can remain open,
+    // and a job that has left recent history may have neither position.
+    fn location(&self) -> Location {
+        let Some(id) = self.selected.as_ref() else {
+            return Location::default();
+        };
+        if let Some(position) = self.cursor.get() {
+            return position;
+        }
+        let visible = self
+            .visible
             .iter()
-            .position(|&i| &self.data.jobs[i].id == selected)
+            .position(|&i| self.data.jobs[i].id == *id);
+        let record = visible
+            .map(|at| self.visible[at])
+            .or_else(|| self.data.jobs.iter().position(|j| &j.id == id));
+        let position = Location { visible, record };
+        self.cursor.set(Some(position));
+        position
+    }
+
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.location().visible
+    }
+
+    pub(crate) fn selected_job(&self) -> Option<&JobRecord> {
+        self.location().record.map(|index| &self.data.jobs[index])
     }
     pub(crate) fn navigate(&mut self, down: bool) -> bool {
         if self.visible.is_empty() {
@@ -182,6 +227,10 @@ impl Queue {
             return false;
         }
         self.selected = Some(id.clone());
+        self.cursor.set(Some(Location {
+            visible: Some(i),
+            record: Some(self.visible[i]),
+        }));
         self.cancellation = None;
         self.reveal = true;
         true
@@ -426,11 +475,8 @@ impl Queue {
         }
         let cards = &self.data.gpus;
         let n = cards.len();
-        let held = cards
-            .iter()
-            .filter(|c| c.owner_job.is_some() || c.guest_job.is_some())
-            .count();
-        let guests = cards.iter().filter(|c| c.guest_job.is_some()).count();
+        let held = self.held_cards;
+        let guests = self.borrowed_cards;
         let x = r.left();
         let y = r.center().y;
         paint.text(
@@ -933,7 +979,12 @@ impl Queue {
         let cy = y + 16.;
         paint.rect_filled(area(0., y, w, 32.), 0., p.bar);
         paint.hline(0.0..=w, y + 0.5, (1., p.border_subtle));
-        let age = self.data.synced.map(|t| t.elapsed().as_secs());
+        let age = self.data.synced.map(|t| {
+            let elapsed = t.elapsed();
+            let next = std::time::Duration::from_secs((elapsed.as_secs() + 1).max(2));
+            ui.ctx().request_repaint_after(next - elapsed);
+            elapsed.as_secs()
+        });
         let text = match age {
             Some(t) if t > 1 => format!("Synced {t}s ago"),
             Some(_) => "Synced".into(),

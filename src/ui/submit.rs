@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, rc::Rc};
 
 use egui::{
     Align, Align2, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, Modal, Popup,
@@ -43,6 +43,12 @@ pub(crate) struct SubmitForm {
     command_touched: bool,
     copied: Option<(String, f64)>,
     replacing: Option<JobSpec>,
+    cached_review: Option<CachedReview>,
+}
+
+struct CachedReview {
+    cli: bool,
+    value: Rc<Review>,
 }
 
 #[derive(Default)]
@@ -50,6 +56,7 @@ struct Review {
     errors: BTreeMap<&'static str, String>,
     spec: Option<JobSpec>,
     preview: String,
+    single_line_preview: Option<String>,
     mock_only: bool,
 }
 
@@ -109,6 +116,7 @@ impl SubmitForm {
             command_touched: false,
             copied: None,
             replacing: None,
+            cached_review: None,
         }
     }
 
@@ -120,6 +128,21 @@ impl SubmitForm {
         if spare && self.gpus.trim() == "0" {
             self.gpus = "1".into();
         }
+        self.cached_review = None;
+    }
+
+    fn review_current(&mut self, cli: bool) -> Rc<Review> {
+        if let Some(cached) = &self.cached_review
+            && cached.cli == cli
+        {
+            return Rc::clone(&cached.value);
+        }
+        let value = Rc::new(self.review(cli));
+        self.cached_review = Some(CachedReview {
+            cli,
+            value: Rc::clone(&value),
+        });
+        value
     }
 
     fn review(&self, cli: bool) -> Review {
@@ -214,21 +237,14 @@ impl SubmitForm {
             }
             return result;
         }
-        if let Err(e) = spec.validate() {
-            let message = e.to_string();
-            let field = if message.starts_with("Checkpoint") {
-                "Checkpoint command"
-            } else {
-                "Command"
-            };
-            errors.insert(field, message);
-            return result;
-        }
+        // A complete CLI preview already validates the job and parses its command.
         result.preview = match batch_preview(&spec) {
             Ok(text) => text,
             Err(e) if cli => {
                 let message = e.to_string();
-                let field = if message.contains("GPU model") {
+                let field = if message.starts_with("Checkpoint") {
+                    "Checkpoint command"
+                } else if message.contains("GPU model") {
                     "GPU type"
                 } else if message.starts_with("Time limit") {
                     "Time limit"
@@ -239,6 +255,16 @@ impl SubmitForm {
                 return result;
             }
             Err(_) => {
+                if let Err(e) = spec.validate() {
+                    let message = e.to_string();
+                    let field = if message.starts_with("Checkpoint") {
+                        "Checkpoint command"
+                    } else {
+                        "Command"
+                    };
+                    errors.insert(field, message);
+                    return result;
+                }
                 // Show the portable subset without changing the mock request.
                 result.mock_only = true;
                 batch_preview(&JobSpec {
@@ -250,6 +276,9 @@ impl SubmitForm {
                 .unwrap_or_default()
             }
         };
+        if result.preview.contains(['\r', '\n']) {
+            result.single_line_preview = Some(result.preview.replace(['\r', '\n'], " "));
+        }
         result.spec = Some(spec);
         result
     }
@@ -294,11 +323,12 @@ impl SubmitForm {
                         self.templates(ui, p, templates);
                     });
                 });
-                if save {
+                if save && (!self.name_touched || !self.command_touched) {
                     self.name_touched = true;
                     self.command_touched = true;
+                    self.cached_review = None;
                 }
-                let review = self.review(cli);
+                let review = self.review_current(cli);
                 let mut scroll = ScrollArea::vertical()
                     .id_salt("submit-fields")
                     .max_height((ctx.content_rect().height() - 190.).clamp(160., 555.))
@@ -306,16 +336,21 @@ impl SubmitForm {
                 if self.focus_command {
                     scroll = scroll.vertical_scroll_offset(0.);
                 }
-                scroll.show(ui, |ui| {
+                let changes = scroll.show(ui, |ui| {
                     if busy {
                         ui.disable();
                     }
-                    self.fields(ui, p, &review);
-                });
+                    self.fields(ui, p, &review)
+                }).inner;
                 rule(ui, p);
 
-                // Revalidate changes from this frame before accepting a save or submission.
-                let review = self.review(cli);
+                // Use the visible inputs for the footer and actions after any edit this frame.
+                let review = if changes {
+                    self.cached_review = None;
+                    self.review_current(cli)
+                } else {
+                    review
+                };
                 if self.replacing != review.spec {
                     self.replacing = None;
                 }
@@ -326,19 +361,20 @@ impl SubmitForm {
                         action = Some(SubmitAction::Save(spec.clone()));
                     }
                 }
-                if let Some(spec) = self.replacing.clone() {
-                    ui.horizontal(|ui| {
+                if let Some(spec) = &self.replacing {
+                    let (keep, replace) = ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
                         let text = format!("Replace template “{}”?", spec.name);
                         ui.add_sized([284., 32.], Label::new(text).truncate());
-                        if quiet_button(ui, p, "Keep existing", 114.).clicked() {
-                            self.replacing = None;
-                        }
-                        if button(ui, p, "Replace", true).clicked() {
-                            self.replacing = None;
-                            action = Some(SubmitAction::Save(spec));
-                        }
-                    });
+                        let keep = quiet_button(ui, p, "Keep existing", 114.).clicked();
+                        let replace = button(ui, p, "Replace", true).clicked();
+                        (keep, replace)
+                    }).inner;
+                    if replace {
+                        action = self.replacing.take().map(SubmitAction::Save);
+                    } else if keep {
+                        self.replacing = None;
+                    }
                 } else {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.;
@@ -349,7 +385,7 @@ impl SubmitForm {
                                 button(ui, p, label, true)
                             }).inner;
                             if submit.clicked() {
-                                action = review.spec.map(SubmitAction::Submit);
+                                action = review.spec.clone().map(SubmitAction::Submit);
                             }
                             let cancel = ui.add_enabled_ui(!busy, |ui| {
                                 quiet_button(ui, p, "Cancel", 72.)
@@ -390,7 +426,7 @@ impl SubmitForm {
         });
     }
 
-    fn fields(&mut self, ui: &mut Ui, p: Palette, review: &Review) {
+    fn fields(&mut self, ui: &mut Ui, p: Palette, review: &Review) -> bool {
         ui.spacing_mut().item_spacing = vec2(16., 14.);
         let command = input(
             ui,
@@ -404,13 +440,15 @@ impl SubmitForm {
             command.request_focus();
             self.focus_command = false;
         }
+        let mut changes = command.changed() || (command.lost_focus() && !self.command_touched);
         self.command_touched |= command.lost_focus();
         ui.columns_const(|[left, right]| {
             let name = input(left, p, review, "Job name", &mut self.name, "Name this job");
+            changes |= name.changed() || (name.lost_focus() && !self.name_touched);
             self.name_touched |= name.lost_focus();
-            self.partition_picker(right, p, review);
+            changes |= self.partition_picker(right, p, review);
         });
-        self.resources(ui, p, review);
+        changes |= self.resources(ui, p, review);
         if review.advanced_error() {
             self.advanced = true;
         }
@@ -419,52 +457,34 @@ impl SubmitForm {
             self.advanced = !self.advanced;
         }
         if !self.advanced {
-            return;
+            return changes;
         }
+        let mut edit = |cell: &mut Ui, label: &str, value: &mut String, hint: &str| {
+            changes |= input(cell, p, review, label, value, hint).changed();
+        };
         ui.columns_const(|[a, b, c]| {
-            input(a, p, review, "Nodes", &mut self.nodes, "1");
-            input(
-                b,
-                p,
-                review,
-                "Priority",
-                &mut self.priority,
-                "0 for automatic",
-            );
-            input(c, p, review, "GPU type", &mut self.gpu_type, "Any model");
+            edit(a, "Nodes", &mut self.nodes, "1");
+            edit(b, "Priority", &mut self.priority, "0 for automatic");
+            edit(c, "GPU type", &mut self.gpu_type, "Any model");
         });
-        input(
+        edit(
             ui,
-            p,
-            review,
             "Working directory",
             &mut self.directory,
             "Current directory",
         );
         ui.columns_const(|[a, b]| {
-            input(
-                a,
-                p,
-                review,
-                "Environment",
-                &mut self.env,
-                "KEY=VALUE  (one per line)",
-            );
-            input(
-                b,
-                p,
-                review,
-                "Checkpoint command",
-                &mut self.checkpoint,
-                "Optional",
-            );
+            edit(a, "Environment", &mut self.env, "KEY=VALUE  (one per line)");
+            edit(b, "Checkpoint command", &mut self.checkpoint, "Optional");
         });
         if spare_switch(ui, p, self.spare).clicked() {
             self.set_spare(!self.spare);
+            changes = true;
         }
+        changes
     }
 
-    fn partition_picker(&mut self, ui: &mut Ui, p: Palette, review: &Review) {
+    fn partition_picker(&mut self, ui: &mut Ui, p: Palette, review: &Review) -> bool {
         ui.spacing_mut().item_spacing.y = 6.;
         let id = caption(ui, p, "Partition").id;
         let (rect, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 34.), Sense::click());
@@ -493,43 +513,45 @@ impl SubmitForm {
             Rect::from_center_size(rect.right_center() - vec2(19., 0.), vec2(16., 16.)),
             p.secondary,
         );
-        let old_partition = self.partition.clone();
-        popup.show(|ui| {
-            ui.set_width(rect.width() - 16.);
-            ui.spacing_mut().item_spacing.y = 4.;
-            for name in ["main", "sweep"] {
-                if ui
-                    .selectable_value(&mut self.partition, name.into(), name)
-                    .clicked()
-                {
+        let changes = popup
+            .show(|ui| {
+                let old_partition = self.partition.clone();
+                ui.set_width(rect.width() - 16.);
+                ui.spacing_mut().item_spacing.y = 4.;
+                for name in ["main", "sweep"] {
+                    if ui
+                        .selectable_value(&mut self.partition, name.into(), name)
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                ui.label(
+                    RichText::new("Custom partition")
+                        .font(medium(12.))
+                        .color(p.secondary),
+                );
+                let edit = ui.add(
+                    TextEdit::singleline(&mut self.partition)
+                        .desired_width(f32::INFINITY)
+                        .font(mono(12.5)),
+                );
+                if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     ui.close();
                 }
-            }
-            ui.separator();
-            ui.label(
-                RichText::new("Custom partition")
-                    .font(medium(12.))
-                    .color(p.secondary),
-            );
-            let edit = ui.add(
-                TextEdit::singleline(&mut self.partition)
-                    .desired_width(f32::INFINITY)
-                    .font(mono(12.5)),
-            );
-            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                ui.close();
-            }
-        });
-        if old_partition != self.partition {
-            self.spare = self.partition == "sweep";
-            if self.spare && self.gpus.trim() == "0" {
-                self.gpus = "1".into();
-            }
+                old_partition != self.partition
+            })
+            .is_some_and(|result| result.inner);
+        if changes {
+            self.set_spare(self.partition == "sweep");
         }
         error(ui, p, review, "Partition");
+        changes
     }
 
-    fn resources(&mut self, ui: &mut Ui, p: Palette, review: &Review) {
+    fn resources(&mut self, ui: &mut Ui, p: Palette, review: &Review) -> bool {
+        let mut changes = false;
         Frame::NONE
             .fill(p.canvas)
             .corner_radius(8)
@@ -568,6 +590,7 @@ impl SubmitForm {
                                     .desired_width(f32::INFINITY),
                             )
                             .labelled_by(title.id);
+                        changes |= edit.changed();
                         let r = edit.rect;
                         if index > 0 {
                             cell.painter().vline(
@@ -606,6 +629,7 @@ impl SubmitForm {
                     }
                 });
             });
+        changes
     }
 
     fn preview(&mut self, ui: &mut Ui, p: Palette, review: &Review) {
@@ -619,13 +643,19 @@ impl SubmitForm {
             },
         );
         let (text, ink) = if let Some(message) = review.errors.values().next() {
-            (message.clone(), p.danger)
+            (message.as_str(), p.danger)
         } else if review.mock_only {
-            ("Preview excludes mock-only settings".into(), p.secondary)
+            ("Preview excludes mock-only settings", p.secondary)
         } else if review.preview.is_empty() {
-            ("Enter a name and command".into(), p.secondary)
+            ("Enter a name and command", p.secondary)
         } else {
-            (review.preview.replace(['\r', '\n'], " "), p.secondary)
+            (
+                review
+                    .single_line_preview
+                    .as_deref()
+                    .unwrap_or(&review.preview),
+                p.secondary,
+            )
         };
         let mut field = rect;
         if copyable {
@@ -660,22 +690,28 @@ impl SubmitForm {
                 "Copy CLI preview"
             };
             hit.on_hover_cursor(CursorIcon::PointingHand)
-                .on_hover_text(format!(
-                    "{}\n\n{}",
-                    if copied { "Copied" } else { info },
-                    review.preview
-                ));
+                .on_hover_ui(|ui| {
+                    ui.set_max_width(ui.spacing().tooltip_width);
+                    ui.label(format!(
+                        "{}\n\n{}",
+                        if copied { "Copied" } else { info },
+                        review.preview
+                    ));
+                });
         } else if review.mock_only {
-            hit.on_hover_text(format!("Partial CLI preview\n\n{}", review.preview));
+            hit.on_hover_ui(|ui| {
+                ui.set_max_width(ui.spacing().tooltip_width);
+                ui.label(format!("Partial CLI preview\n\n{}", review.preview));
+            });
         } else {
-            hit.on_hover_text(&text);
+            hit.on_hover_text(text);
         }
         let font = if review.errors.is_empty() && !review.mock_only {
             mono(11.5)
         } else {
             regular(12.)
         };
-        fit(ui, field, &text, font, ink, false);
+        fit(ui, field, text, font, ink, false);
     }
 }
 
@@ -938,8 +974,18 @@ mod tests {
 
         let ctx = Context::default();
         super::super::theme::fonts(&ctx);
-        let mut form = SubmitForm::new(example());
-        let review = form.review(true);
+        let mut form = SubmitForm::new(JobSpec {
+            command: "printf 'first line\nsecond line'".into(),
+            ..example()
+        });
+        let review = form.review_current(true);
+        assert!(review.preview.contains('\n'));
+        assert!(
+            review
+                .single_line_preview
+                .as_deref()
+                .is_some_and(|text| !text.contains('\n'))
+        );
         let pos = pos2(36., 22.);
         let mut render = |events| {
             let input = RawInput {
@@ -963,6 +1009,65 @@ mod tests {
         let copied = render(vec![button(false)]).platform_output.commands;
         assert!(copied.iter().any(|event| matches!(event,
             OutputCommand::CopyText(text) if text.as_str() == review.preview.as_str() && !text.contains("session=A"))));
+    }
+
+    #[test]
+    fn unchanged_frames_reuse_review_and_edits_invalidate_it_in_the_same_frame() {
+        use egui::{Event, RawInput};
+
+        let ctx = Context::default();
+        super::super::theme::fonts(&ctx);
+        let templates = Templates::new();
+        let mut form = SubmitForm::new(JobSpec {
+            command: "printf ready".into(),
+            ..example()
+        });
+        let render = |form: &mut SubmitForm, events| {
+            let raw = RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1240., 900.))),
+                events,
+                ..Default::default()
+            };
+            ctx.begin_pass(raw);
+            assert!(
+                form.show(&ctx, Palette::new(false), &templates, true, false)
+                    .is_none()
+            );
+            ctx.end_pass().textures_delta.clear();
+        };
+        render(&mut form, vec![]);
+        let original = form.review_current(true);
+        render(&mut form, vec![]);
+        assert!(original.spec.is_some());
+        assert!(Rc::ptr_eq(&original, &form.review_current(true)));
+
+        render(&mut form, vec![Event::Text("'".into())]);
+        let edited = form.review_current(true);
+        assert!(!Rc::ptr_eq(&original, &edited));
+        assert!(edited.spec.is_none());
+        assert_eq!(edited.errors["Command"], "Command has an unmatched quote.");
+        render(&mut form, vec![]);
+        assert!(Rc::ptr_eq(&edited, &form.review_current(true)));
+    }
+
+    #[test]
+    fn review_does_not_cross_scheduler_modes_or_template_loads() {
+        let mut form = SubmitForm::new(JobSpec {
+            nodes: 2,
+            ..example()
+        });
+        let mock = form.review_current(false);
+        assert!(mock.mock_only && mock.spec.is_some());
+        let cli = form.review_current(true);
+        assert!(cli.spec.is_none() && cli.errors.contains_key("Nodes"));
+        assert!(!Rc::ptr_eq(&mock, &cli));
+
+        // Template selection replaces the complete form and its cached result.
+        let replacement = example();
+        form = SubmitForm::new(replacement.clone());
+        let loaded = form.review_current(true);
+        assert_eq!(loaded.spec.as_ref(), Some(&replacement));
+        assert!(loaded.copyable());
     }
 
     #[test]

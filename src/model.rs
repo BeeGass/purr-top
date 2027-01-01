@@ -448,6 +448,25 @@ impl JobRecord {
             JobState::Cancelled => Status::Cancelled,
         }
     }
+
+    /// Return the numeric job and optional array task in one sortable word.
+    /// The low word reserves zero for a missing task. For noncanonical spellings
+    /// or overflow, callers must use the general comparator for the pair.
+    #[must_use]
+    pub fn packed_id(&self) -> Option<u64> {
+        fn part(text: &str) -> Option<u32> {
+            if text.starts_with('+') || (text.len() > 1 && text.starts_with('0')) {
+                return None;
+            }
+            text.parse().ok()
+        }
+        let (job, task) = if let Some((job, task)) = self.id.split_once('_') {
+            (part(job)?, part(task)?.checked_add(1)?)
+        } else {
+            (part(&self.id)?, 0)
+        };
+        Some((u64::from(job) << 32) | u64::from(task))
+    }
 }
 
 /// Predicates applied together to queue records.
@@ -465,9 +484,13 @@ impl JobFilter {
     /// Check whether a record satisfies every active predicate.
     #[must_use]
     pub fn matches(&self, job: &JobRecord) -> bool {
-        if self.partition.as_ref().is_some_and(|p| p != &job.partition)
-            || (!self.states.is_empty() && !self.states.contains(&job.status()))
-        {
+        (self.states.is_empty() || self.states.contains(&job.status())) && self.in_scope(job)
+    }
+
+    /// Match text and partition only, for counts across all states.
+    #[must_use]
+    pub fn in_scope(&self, job: &JobRecord) -> bool {
+        if self.partition.as_ref().is_some_and(|p| p != &job.partition) {
             return false;
         }
         let search = self.search.trim();
@@ -588,7 +611,13 @@ pub fn compare_jobs(
         Column::Started => a.started_at.cmp(&b.started_at),
     };
     let order = if descending { order.reverse() } else { order };
-    order.then_with(|| id_parts(&a.id).cmp(id_parts(&b.id)))
+    order.then_with(|| {
+        if a.id == b.id {
+            std::cmp::Ordering::Equal
+        } else {
+            id_parts(&a.id).cmp(id_parts(&b.id))
+        }
+    })
 }
 
 #[cfg(test)]

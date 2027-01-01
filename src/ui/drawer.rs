@@ -3,7 +3,10 @@ use egui::{
     Align, Align2, Area, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, Order,
     Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2,
 };
-use purr_top::model::{GpuRole, GpuSlot, JobDetail, JobEvent, JobRecord, Status};
+use purr_top::{
+    client::DetailScope as Tab,
+    model::{GpuRole, GpuSlot, JobDetail, JobEvent, JobRecord, Status},
+};
 
 use super::submit::close_button;
 use super::theme::{Palette, medium, mono, regular, semibold};
@@ -23,14 +26,6 @@ pub(crate) struct DrawerData<'a> {
     pub(crate) read_only: bool,
     pub(crate) busy: bool,
     pub(crate) confirming: bool,
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq, Hash)]
-enum Tab {
-    #[default]
-    Overview,
-    Timeline,
-    Logs,
 }
 
 #[derive(Default)]
@@ -75,6 +70,14 @@ pub(crate) struct Drawer {
 }
 
 impl Drawer {
+    pub(crate) fn section(&self) -> Tab {
+        self.tab
+    }
+
+    pub(crate) fn paused(&self) -> bool {
+        self.tab == Tab::Logs && matches!(self.log_view, LogView::Paused(_))
+    }
+
     fn select_job(&mut self, id: &str, follow_logs: bool) {
         if self.job_id != id {
             *self = Self {
@@ -149,9 +152,12 @@ impl Drawer {
                         .inner;
                 };
                 self.select_job(&job.id, data.follow_logs);
+                let before = self.tab;
                 let mut action = self.header(ui, p, job, &data);
-                let detail = data.detail.filter(|d| d.record.id == job.id);
-                if let Some(error) = data.error {
+                let detail = data
+                    .detail
+                    .filter(|d| d.record.id == job.id && before == self.tab);
+                if let Some(error) = data.error.filter(|_| before == self.tab) {
                     Frame::NONE
                         .inner_margin(Margin::symmetric(24, 12))
                         .show(ui, |ui| {
