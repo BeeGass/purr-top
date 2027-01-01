@@ -5,71 +5,163 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  release-integrity:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.evidence.outcome == 'success' && steps.evidence.outputs.reuse == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Install the verified workflow linter
+        working-directory: ${{ runner.temp }}
+        run: |
+          file=actionlint_1.7.12_linux_amd64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/rhysd/actionlint/releases/download/v1.7.12/$file" -o "$file"
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $file" | sha256sum -c -
+          tar -xzf "$file" actionlint
+          if ! /usr/bin/python3 -c 'import yaml'; then
+            sudo apt-get update
+            sudo apt-get install -y python3-yaml
+          fi
+      - name: Verify workflow pins, source, packaging and promotion controls
+        env:
+          ACTIONLINT: ${{ runner.temp }}/actionlint
+          PYTHON: /usr/bin/python3
+        run: |
+          bash scripts/verify_fast.sh --stage 0
+          git ls-files -z '*.sh' | xargs -0 shellcheck -x -S warning
+      - name: Look for a full PR run on this exact merge tree
+        if: github.event_name == 'push'
+        id: evidence
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci_evidence.py
+
+  queue-simulation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Compare a fresh queue range with the full-sort reference
+        env:
+          PURR_TOP_QUEUE_RUN: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          cargo test --locked -p purr-top --lib --no-default-features \
+            panel::summary::tests::seeded_preview_matches_full_sort -- --exact --nocapture \
+            | tee "$RUNNER_TEMP/simulation.log"
+          grep -F "Verified 64 queue snapshots for run $PURR_TOP_QUEUE_RUN" "$RUNNER_TEMP/simulation.log"
+
   linux:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - name: Source guardrails
-        if: matrix.os == 'ubuntu-24.04'
-        run: |
-          bash scripts/verify_fast.sh --stage 0
-          bash scripts/check_promotion.sh --self-test
       - name: Linux display development libraries
         run: |
           sudo apt-get update
           sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl-dev libegl-dev
+          if [[ $RUNNER_ARCH == X64 ]]; then
+            sudo apt-get install -y xvfb xauth libvulkan1 mesa-vulkan-drivers
+          fi
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
-      - name: Independent widget and headless library
+      - name: Check desktop and widget dependency graphs
+        run: bash scripts/check_dependencies.sh
+      - name: Independent widget, headless library and public API docs
         if: matrix.os == 'ubuntu-24.04'
         run: |
           cargo test --locked -p purr-top --lib --no-default-features
           cargo test --locked -p purr-top-widget
-          graph=$(cargo tree --locked -p purr-top-widget --edges normal --prefix none)
-          if grep -Eq '^(eframe|egui|wgpu|winit) v' <<< "$graph"; then
-            echo 'The widget gained a desktop dependency.' >&2
-            exit 1
-          fi
+          RUSTDOCFLAGS="-D warnings" cargo doc --locked --workspace --no-deps
+      - name: Exercise the native desktop on software Vulkan
+        id: gallery
+        if: matrix.os == 'ubuntu-24.04'
+        timeout-minutes: 5
+        run: bash scripts/check_gallery.sh "$RUNNER_TEMP/purr-top-gallery"
+      - name: Save partial captures for diagnosis
+        if: failure() && steps.gallery.outcome == 'failure'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: gallery-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/purr-top-gallery/*.png
+          retention-days: 14
 
   desktop:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - run: cargo test --locked --workspace --all-features
+      - name: Set up Ubuntu for the Windows widget
+        if: runner.os == 'Windows'
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+      - name: Read a queue from the default WSL distribution
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --locked -p purr-top-widget
+          $fixture = (Resolve-Path widget/tests/queue.sh).Path.Replace('\', '/')
+          $source = (wsl.exe --exec wslpath $fixture).Trim()
+          $env:PURR_BIN = '/tmp/purr-top-queue'
+          wsl.exe --exec install -m 755 $source $env:PURR_BIN
+          $line = .\target\debug\purr-top-widget.exe --wsl --format text --once
+          if ($line -ne '1 running · 1 pending') { throw "Unexpected WSL queue: $line" }
+          $calls = @(wsl.exe --exec cat "$env:PURR_BIN.calls")
+          if ($calls.Count -ne 1 -or $calls[0] -ne 'queue --json') { throw "Unexpected CLI calls: $calls" }
 
   licences:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
@@ -77,19 +169,30 @@ jobs:
           command: check licenses sources
 
   models:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     uses: ./.github/workflows/models.yml
 
   green:
     if: always()
-    needs: [linux, desktop, licences, models]
+    needs: [release-integrity, queue-simulation, linux, desktop, licences, models]
     runs-on: ubuntu-slim
     env:
-      LINUX: ${{ needs.linux.result }}
-      DESKTOP: ${{ needs.desktop.result }}
-      LICENCES: ${{ needs.licences.result }}
-      MODELS: ${{ needs.models.result }}
+      RESULTS: ${{ toJSON(needs) }}
     steps:
       - name: Require all checks
         run: |
-          printf 'Linux %s\nDesktop %s\nLicences %s\nModels %s\n' "$LINUX" "$DESKTOP" "$LICENCES" "$MODELS"
-          test "$LINUX" = success && test "$DESKTOP" = success && test "$LICENCES" = success && test "$MODELS" = success
+          python3 - <<'PY'
+          import json, os
+          jobs = json.loads(os.environ["RESULTS"])
+          reuse = (os.environ["GITHUB_EVENT_NAME"] == "push" and
+                   jobs["release-integrity"].get("outputs", {}).get("reuse") == "true")
+          matrix = {"linux", "desktop", "licences", "models"}
+          if not matrix.union({"release-integrity", "queue-simulation"}).issubset(jobs):
+              raise SystemExit("Missing CI job results.")
+          for name, job in jobs.items():
+              expected = "skipped" if reuse and name in matrix else "success"
+              print(name, job["result"])
+              if job["result"] != expected:
+                  raise SystemExit(f"Expected {name} to report {expected}.")
+          PY

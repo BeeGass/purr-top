@@ -17,31 +17,20 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
       - id: version
         name: Validate the release version and ancestry
         run: |
-          version=$(python3 - <<'PY'
-          import re
-          import tomllib
-          from pathlib import Path
-
-          app, widget = [
-              tomllib.loads(path.read_text())["package"]["version"]
-              for path in (Path("Cargo.toml"), Path("widget/Cargo.toml"))
-          ]
-          if app != widget or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", app):
-              raise SystemExit("The app and widget need matching release versions.")
-          print(app)
-          PY
-          )
+          args=()
           if [[ $GITHUB_REF == refs/tags/* ]]; then
-            test "$GITHUB_REF_NAME" = "v$version"
             git merge-base --is-ancestor HEAD refs/remotes/origin/main
+            args+=(--tag "$GITHUB_REF_NAME")
           fi
+          bash scripts/check_promotion.sh --clean HEAD
+          version=$(python3 -B scripts/release.py version "${args[@]}")
           printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 
   archives:
@@ -51,22 +40,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, extension: "" }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, extension: "" }
-          - { os: macos-latest, target: aarch64-apple-darwin, extension: "" }
-          - { os: macos-latest, target: x86_64-apple-darwin, extension: "" }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, extension: ".exe" }
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin }
+          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
     defaults:
       run:
         shell: bash
     env:
       VERSION: ${{ needs.version.outputs.version }}
       TARGET: ${{ matrix.target }}
-      EXTENSION: ${{ matrix.extension }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          key: release-${{ matrix.target }}
       - name: Linux display development libraries
         if: runner.os == 'Linux'
         run: |
@@ -79,31 +70,47 @@ jobs:
           rustup target add "$TARGET"
           cargo build --locked --release --target "$TARGET" -p purr-top --bin purr-top
           cargo build --locked --release --target "$TARGET" -p purr-top-widget
-      - name: Create archives
-        run: |
-          mkdir -p release archives
-          for package in purr-top purr-top-widget; do
-            directory="$package-$VERSION-$TARGET"
-            mkdir -p "release/$directory"
-            cp LICENSE "target/$TARGET/release/$package$EXTENSION" "release/$directory/"
-            if [[ $package == purr-top ]]; then
-              mkdir -p "release/$directory/licenses"
-              cp assets/fonts/{OFL.txt,FALLBACK-NOTICES.txt,Apache-2.0.txt} "release/$directory/licenses/"
-            elif [[ $RUNNER_OS == Linux ]]; then
-              cp -r gnome examples "release/$directory/"
-              cp gnome/cat.svg "release/$directory/examples/waybar/cat.svg"
-            fi
-            tar -czf "archives/$directory.tar.gz" -C release "$directory"
-          done
-      - uses: actions/upload-artifact@v7
+      - name: Package and test the extracted app and widget
+        run: bash scripts/package.sh "$VERSION" "$TARGET" "target/$TARGET/release" archives
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.target }}
           path: archives/*.tar.gz
           if-no-files-found: error
+          overwrite: true
+          compression-level: 0
+
+  prepare:
+    needs: [version, archives]
+    runs-on: ubuntu-24.04
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: release-*
+          path: archives
+          merge-multiple: true
+      - name: Verify all ten archives and preview the release
+        run: |
+          python3 -B scripts/release.py prepare archives --run-id "$GITHUB_RUN_ID"
+          python3 -B scripts/release.py verify archives --run-id "$GITHUB_RUN_ID" --tag "v$VERSION"
+          cat archives/release.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: verified-payload
+          path: archives/
+          if-no-files-found: error
+          retention-days: 3
+          overwrite: true
+          compression-level: 0
 
   publish:
-    needs: [version, archives]
-    if: startsWith(github.ref, 'refs/tags/')
+    needs: [version, prepare]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -112,15 +119,18 @@ jobs:
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
-      - uses: actions/download-artifact@v8
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          pattern: release-*
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: verified-payload
           path: archives
-          merge-multiple: true
-      - name: Record checksums
-        working-directory: archives
-        run: sha256sum -- *.tar.gz > SHA256SUMS
-      - uses: actions/attest-build-provenance@v4
+      - name: Recheck the staged inventory, checksums and release notes
+        run: |
+          python3 -B scripts/release.py verify archives --tag "$GITHUB_REF_NAME" --run-id "$GITHUB_RUN_ID"
+          (cd archives && sha256sum --check SHA256SUMS)
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-checksums: archives/SHA256SUMS
       - name: Publish the tag
@@ -132,4 +142,5 @@ jobs:
             flags+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "purr-top $VERSION" --generate-notes "${flags[@]}" archives/*
+            --title "purr-top $VERSION" --notes-file archives/release.md "${flags[@]}" \
+            archives/*.tar.gz archives/SHA256SUMS
