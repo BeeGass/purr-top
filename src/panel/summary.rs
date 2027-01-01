@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use serde::Serialize;
 
-use crate::model::{JobRecord, Status};
+use crate::model::{Column, JobRecord, Status, compare_jobs};
 use crate::monitor::Snapshot;
 
 const JOB_LIMIT: usize = 5;
@@ -116,54 +116,30 @@ pub(super) fn summarize(snapshot: &Snapshot) -> Summary {
     }
 }
 
-type IdPart<'a> = (Option<u64>, &'a str);
-
-fn id_part(part: &str) -> IdPart<'_> {
-    (part.parse().ok(), part)
-}
-
 #[derive(Clone, Copy)]
 struct Row<'a> {
     job: &'a JobRecord,
     status: Status,
     position: usize,
-    base: IdPart<'a>,
-    task: Option<IdPart<'a>>,
-    suffix: Option<&'a str>,
+    key: Option<u64>,
 }
 
 impl<'a> Row<'a> {
     fn new(job: &'a JobRecord, status: Status, position: usize) -> Self {
-        let mut parts = job.id.splitn(3, '_');
         Self {
             job,
             status,
             position,
-            base: id_part(parts.next().unwrap_or_default()),
-            task: parts.next().map(id_part),
-            suffix: parts.next(),
+            key: job.packed_id(),
         }
     }
 
     fn cmp(&self, other: &Self) -> Ordering {
-        // The table compares numeric parts first, then their raw spelling.
-        // Cache the usual job and array task components on arrival.
-        other
-            .base
-            .cmp(&self.base)
-            .then_with(|| other.task.cmp(&self.task))
-            .then_with(|| {
-                if self.suffix == other.suffix {
-                    return Ordering::Equal;
-                }
-                let parts = |suffix: Option<&'a str>| {
-                    suffix
-                        .into_iter()
-                        .flat_map(|tail| tail.split('_').map(id_part))
-                };
-                parts(other.suffix).cmp(parts(self.suffix))
-            })
-            .then_with(|| self.position.cmp(&other.position))
+        match (self.key, other.key) {
+            (Some(a), Some(b)) => b.cmp(&a),
+            _ => compare_jobs(self.job, other.job, Column::Id, true),
+        }
+        .then_with(|| self.position.cmp(&other.position))
     }
 
     fn into_job(self) -> Job {
@@ -280,7 +256,7 @@ fn label(text: &str, limit: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::{Column, GpuRole, GpuSlot, JobState, compare_jobs, sort_jobs};
+    use crate::model::{GpuRole, GpuSlot, JobState, sort_jobs};
     use serde_json::{json, to_value};
     use std::time::Instant;
 
@@ -353,6 +329,26 @@ mod tests {
             assert_eq!(selected.elapsed, expected.elapsed_secs);
             assert_eq!(selected.limit, expected.time_limit_secs);
         }
+    }
+
+    #[test]
+    fn noncanonical_ids_preserve_spelling_and_array_precedence() {
+        let jobs = [
+            "1", "2_00", "2_2", "02", "batch", "2_0", "2", "2_2_7", "2_10", "+2",
+        ]
+        .map(|id| job(id, JobState::Running));
+        let mut rows: Vec<_> = jobs
+            .iter()
+            .enumerate()
+            .map(|(i, j)| Row::new(j, j.status(), i))
+            .collect();
+        rows.sort_by(Row::cmp);
+        assert_eq!(
+            rows.iter().map(|r| r.job.id.as_str()).collect::<Vec<_>>(),
+            [
+                "2_10", "2_2_7", "2_2", "2_00", "2_0", "2", "02", "+2", "1", "batch"
+            ]
+        );
     }
 
     #[test]

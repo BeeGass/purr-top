@@ -142,6 +142,7 @@ impl CliPurrClient {
     }
 
     async fn status(&self, id: &str) -> Result<(JobRecord, Value)> {
+        check_id(id)?;
         let response = self.run(&["status", id]).await?;
         let row = records::rows(&response, "jobs")?
             .into_iter()
@@ -166,7 +167,6 @@ impl CliPurrClient {
     }
 
     async fn read_detail(&self, id: &str, scope: Option<DetailScope>) -> Result<JobDetail> {
-        check_id(id)?;
         let (mut record, raw) = self.status(id).await?;
         let spec = self.recovered_spec(&raw, &record).await;
         let wants = |section| scope.is_none_or(|selected| selected == section);
@@ -436,7 +436,6 @@ impl PurrClient for CliPurrClient {
     }
 
     async fn get_spec(&self, job_id: &str) -> Result<JobSpec> {
-        check_id(job_id)?;
         let (record, raw) = self.status(job_id).await?;
         Ok(self.recovered_spec(&raw, &record).await)
     }

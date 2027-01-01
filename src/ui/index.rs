@@ -22,55 +22,54 @@ impl RowOrder {
         }
     }
 
-    pub(super) fn indices(&mut self, jobs: &[JobRecord], column: Column, desc: bool) -> &[usize] {
-        if self.sort != Some((column, desc)) {
-            self.sort = Some((column, desc));
-            self.rows.clear();
-            self.rows.extend(0..jobs.len());
-            let compare = |a: &usize, b: &usize| compare_jobs(&jobs[*a], &jobs[*b], column, desc);
-            if column == Column::Id && jobs.len() >= 64 {
-                if !self.rows.is_sorted_by(|a, b| !compare(a, b).is_gt()) {
-                    if let Some(mut keys) = jobs
-                        .iter()
-                        .enumerate()
-                        .map(|(i, j)| {
-                            let key = numeric_id(&j.id)?;
-                            Some((if desc { !key } else { key }, i))
-                        })
-                        .collect::<Option<Vec<_>>>()
-                    {
-                        keys.sort_unstable();
-                        for (index, (_, row)) in self.rows.iter_mut().zip(keys) {
-                            *index = row;
-                        }
-                    } else {
-                        self.rows.sort_unstable_by(compare);
-                    }
-                }
-            } else {
-                self.rows.sort_unstable_by(compare);
-            }
+    /// Reuse a complete permutation. On a miss, sort only matching rows.
+    /// A partial result must never be reused as the order of the full queue.
+    pub(super) fn filter_into(
+        &mut self,
+        jobs: &[JobRecord],
+        column: Column,
+        desc: bool,
+        visible: &mut Vec<usize>,
+        mut include: impl FnMut(&JobRecord) -> bool,
+    ) {
+        visible.clear();
+        let keep = |&i: &usize| include(&jobs[i]);
+        let sort = Some((column, desc));
+        if self.sort == sort {
+            visible.extend(self.rows.iter().copied().filter(keep));
+            return;
         }
-        &self.rows
+        visible.extend((0..jobs.len()).filter(keep));
+        Self::sort_matches(visible, jobs, column, desc);
+        if visible.len() == jobs.len() {
+            self.rows.clone_from(visible);
+            self.sort = sort;
+        }
     }
-}
 
-// Numeric scheduler IDs are ordered by job, then by optional array task.
-// Reserve zero in the low word for a job without an array task. Keep the
-// general spelling-sensitive comparator for any noncanonical component.
-fn numeric_id(id: &str) -> Option<u64> {
-    fn part(text: &str) -> Option<u32> {
-        if text.starts_with('+') || (text.len() > 1 && text.starts_with('0')) {
-            return None;
+    fn sort_matches(visible: &mut [usize], jobs: &[JobRecord], column: Column, desc: bool) {
+        let compare = |a: &usize, b: &usize| compare_jobs(&jobs[*a], &jobs[*b], column, desc);
+        if visible.is_sorted_by(|a, b| !compare(a, b).is_gt()) {
+            return;
         }
-        text.parse().ok()
+        if column == Column::Id
+            && visible.len() >= 64
+            && let Some(mut keys) = visible
+                .iter()
+                .map(|&i| {
+                    let key = jobs[i].packed_id()?;
+                    Some((if desc { !key } else { key }, i))
+                })
+                .collect::<Option<Vec<_>>>()
+        {
+            keys.sort_unstable();
+            for (index, (_, row)) in visible.iter_mut().zip(keys) {
+                *index = row;
+            }
+        } else {
+            visible.sort_unstable_by(compare);
+        }
     }
-    let (job, task) = if let Some((job, task)) = id.split_once('_') {
-        (part(job)?, part(task)?.checked_add(1)?)
-    } else {
-        (part(id)?, 0)
-    };
-    Some((u64::from(job) << 32) | u64::from(task))
 }
 
 #[cfg(test)]
@@ -80,6 +79,32 @@ mod tests {
         client::{MockPurrClient, PurrClient},
         model::JobFilter,
     };
+
+    #[tokio::test]
+    async fn a_cold_filter_never_sorts_or_caches_nonmatches() -> anyhow::Result<()> {
+        let jobs = MockPurrClient::default()
+            .list_jobs(JobFilter::default())
+            .await?;
+        let mut order = RowOrder::default();
+        let mut rows = Vec::new();
+        order.filter_into(&jobs, Column::Elapsed, true, &mut rows, |_| false);
+        assert!(rows.is_empty() && order.rows.is_empty());
+        let match_id = &jobs[7].id;
+        order.filter_into(&jobs, Column::Elapsed, true, &mut rows, |job| {
+            &job.id == match_id
+        });
+        assert_eq!(rows, [7]);
+        assert!(order.rows.is_empty());
+        order.filter_into(&jobs, Column::Elapsed, true, &mut rows, |_| true);
+        let all = rows.clone();
+        assert_eq!(all.len(), jobs.len());
+        order.filter_into(&jobs, Column::Elapsed, true, &mut rows, |job| {
+            &job.id == match_id
+        });
+        assert_eq!(rows, [7]);
+        assert_eq!(order.rows, all);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn reused_and_rebuilt_orders_match_full_sort() -> anyhow::Result<()> {
@@ -113,6 +138,7 @@ mod tests {
                 for desc in [true, false] {
                     let mut order = RowOrder::default();
                     let mut before = jobs.clone();
+                    let mut actual = Vec::new();
                     for change in 0..5 {
                         let mut after = before.clone();
                         match change {
@@ -127,11 +153,8 @@ mod tests {
                         order.invalidate_changed(&before, &after);
                         let mut oracle: Vec<_> = (0..after.len()).collect();
                         oracle.sort_by(|&a, &b| compare_jobs(&after[a], &after[b], column, desc));
-                        assert_eq!(
-                            order.indices(&after, column, desc),
-                            oracle,
-                            "{column:?} reversed={desc}"
-                        );
+                        order.filter_into(&after, column, desc, &mut actual, |_| true);
+                        assert_eq!(actual, oracle, "{column:?} reversed={desc}");
                         before = after;
                     }
                 }

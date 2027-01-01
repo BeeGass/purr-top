@@ -194,9 +194,9 @@ export default class PurrTop extends Extension {
             if (session !== this._session)
                 return;
             this._button.preview.sessionsource = session.socket ? 'window' : 'widget';
-            const resized = this._view.update(frame);
-            if (resized || !this._button.preview.visible)
-                this._reveal(session);
+            this._view.update(frame);
+            // A custom bar may translate its parent without reallocating our button.
+            this._reveal(session);
         }
     }
 

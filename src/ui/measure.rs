@@ -133,12 +133,13 @@ fn measure_queue_paths() {
                 )),
                 ..Default::default()
             };
-            let output = ctx.run(input, |ctx| {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::NONE)
-                    .show(ctx, |ui| q.show(ui, palette, &mut options));
-            });
-            drop(black_box(output));
+            // The same harness runs against both the initial and current egui.
+            ctx.begin_pass(input);
+            {
+                let mut ui = egui::Ui::new(ctx.clone(), egui::Id::NULL, egui::UiBuilder::new());
+                black_box(q.show(&mut ui, palette, &mut options));
+            }
+            black_box(ctx.end_pass()).textures_delta.clear();
         });
     }
 }

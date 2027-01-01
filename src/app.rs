@@ -138,9 +138,7 @@ impl App {
                             self.modal = None;
                             self.info(format!("Submitted {name}  #{id}"));
                             self.queue.drawer_open = false;
-                            self.backend.inspect.select(None, self.drawer.section());
-                            self.detail = None;
-                            self.detail_error = None;
+                            self.clear_detail();
                             self.queue.select(id);
                             self.queue.reveal = true;
                         }
@@ -196,10 +194,23 @@ impl App {
         }
     }
 
+    fn clear_detail(&mut self) {
+        self.detail = None;
+        self.detail_error = None;
+    }
+
+    fn navigate(&mut self, down: bool) {
+        if self.queue.navigate(down) && self.queue.drawer_open {
+            self.clear_detail();
+        }
+    }
+
     fn inspect(&mut self, id: String) {
-        if !self.queue.drawer_open || self.queue.selected.as_ref() != Some(&id) {
-            self.detail = None;
-            self.detail_error = None;
+        if self.queue.drawer_open && self.queue.selected.as_ref() == Some(&id) {
+            // A deliberate retry gets a fresh ticket at the end of the frame.
+            self.backend.inspect.select(None, self.drawer.section());
+        } else {
+            self.clear_detail();
         }
         self.queue.drawer_open = true;
         self.queue.select(id);
@@ -213,7 +224,6 @@ impl App {
             Action::Close => {
                 self.queue.drawer_open = false;
                 self.queue.dismiss_cancellation();
-                self.backend.inspect.select(None, self.drawer.section());
             }
             Action::New if self.queue.mode == Mode::Http => {
                 self.info("HTTP is read-only. Use --backend cli to submit jobs.".into())
@@ -318,7 +328,7 @@ impl App {
             self.act(ctx, Action::Undo)
         } else if key(Key::Period) {
             if self.queue.selected_index().is_none() {
-                self.queue.navigate(true);
+                self.navigate(true);
             }
             if let Some(id) = &self.queue.selected
                 && self.queue.selected_index().is_some()
@@ -339,12 +349,8 @@ impl App {
             }
         } else {
             let down = key(Key::J) || key(Key::ArrowDown);
-            if (down || key(Key::K) || key(Key::ArrowUp))
-                && self.queue.navigate(down)
-                && self.queue.drawer_open
-            {
-                self.detail = None;
-                self.detail_error = None;
+            if down || key(Key::K) || key(Key::ArrowUp) {
+                self.navigate(down);
             }
         }
     }
@@ -502,8 +508,7 @@ impl App {
             self.act(ctx, action)
         }
         if self.drawer.section() != previous_section {
-            self.detail = None;
-            self.detail_error = None;
+            self.clear_detail();
         }
         self.form(ctx, p);
     }

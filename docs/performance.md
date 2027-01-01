@@ -1,6 +1,7 @@
 # Queue and panel performance
 
-For a queue of 25,000 simulated jobs, processing an elapsed-time tick
+At [the measured revision](https://github.com/BeeGass/purr-top/commit/32be1529758c0e127f27e29881e4c081b28f7f43),
+for a queue of 25,000 simulated jobs, processing an elapsed-time tick
 took **0.35 ms** and selecting the panel's five rows took **0.50 ms**.
 The same operations at the [first push](https://github.com/BeeGass/purr-top/commit/6fe71e948cc6af3b4937a33af922507bf7923f33)
 took 11.65 ms and 10.55 ms. These are medians for CPU work on prepared
@@ -12,7 +13,7 @@ snapshots. They exclude scheduler latency, process launch and GPU presentation.
 
 | Path | Work avoided | Correctness check |
 | --- | --- | --- |
-| [Desktop order](../src/ui/index.rs) | Reuse sorted row indices when the length, requested order, primary keys and full IDs at every position agree. Filter this order on each query. | Lean proves the filtered permutation stays ordered. With unique IDs it equals a fresh sort. Differential tests exercise all twelve columns in both directions. |
+| [Desktop order](../src/ui/index.rs) | Reuse sorted row indices when the length, requested order, primary keys and full IDs at every position agree. On a miss, sort only the rows that match. | Lean proves the filtered permutation stays ordered. With unique IDs it equals a fresh sort. Differential tests exercise all twelve columns in both directions. |
 | [ID sorting](../src/ui/index.rs) | Pack canonical job and optional array task IDs into one unsigned key before sorting. Already ordered input needs no key buffer. | The low word reserves zero for no task. Overflow, extra components and spelling-sensitive IDs use the general comparator. Lean checks the packing arithmetic and descending complement. |
 | [Panel projection](../src/panel/summary.rs) | Keep the five newest candidates plus the newest pending and guest occurrences during a single scan. | Lean proves equality to the full-sort specification on distinct occurrence ranks. Rust differential tests cover duplicate IDs, array tasks, mixed statuses and large permutations. |
 | [Inspector](../src/inspector.rs) | Retain only the latest unread result. A new job or tab invalidates the previous ticket, even after returning to the same job. | TLC checks safety and progress under weak fairness. A deliberately ID-only matcher accepts a stale result. The Rust test replays all 2,040 transitions over 578 reachable states. |
@@ -49,6 +50,9 @@ Run the two commands in this checkout, in the same allocation and with
 the same Rust toolchain. The [driver](../scripts/measure.sh) unpacks the
 baseline into scratch space and injects the same [measurement harness](../src/ui/measure.rs)
 into both builds. Each revision gets a separate Cargo target directory.
+The driver writes CSV to standard output and fails unless it gets all
+seven operations at each of the three queue sizes. The recorded results
+above predate the shared ID key and the filter-first cache miss path.
 
 ```sh
 bash scripts/measure.sh 6fe71e948cc6af3b4937a33af922507bf7923f33

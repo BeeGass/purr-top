@@ -194,7 +194,26 @@ impl Layout {
         t
     }
 }
+// Both input paths use this order. Construct the owned action only on activation.
+type RowAction = (Icon, &'static str, fn(String) -> Action);
+const ROW_ACTIONS: &[RowAction] = &[
+    (Icon::Inspect, "Inspect", Action::Inspect),
+    (Icon::Clone, "Clone to submit", Action::Clone),
+    (Icon::Rerun, "Rerun", Action::Rerun),
+    (Icon::Stop, "Cancel job", Action::AskCancel),
+];
+
 impl Queue {
+    fn available_actions(&self, job: &JobRecord) -> &'static [RowAction] {
+        if self.mode == crate::Mode::Http || self.busy {
+            &ROW_ACTIONS[..1]
+        } else if job.state.is_active() {
+            ROW_ACTIONS
+        } else {
+            &ROW_ACTIONS[..ROW_ACTIONS.len() - 1]
+        }
+    }
+
     pub(super) fn table(&mut self, ui: &mut Ui, p: Palette, s: &Settings) -> Option<Action> {
         let layout = Layout::new(ui.available_width(), s, self.drawer_open);
         if layout.width > ui.available_width() + 0.1 {
@@ -498,13 +517,8 @@ impl Queue {
             .show(|ui| {
                 ui.set_width(176.);
                 ui.spacing_mut().item_spacing.y = 1.;
-                let limit = if self.mode == crate::Mode::Http || self.busy {
-                    1
-                } else if job.state.is_active() {
-                    4
-                } else {
-                    3
-                };
+                let actions = self.available_actions(job);
+                let limit = actions.len();
                 let index_id = id.with("focused-action");
                 let mut index = ui
                     .data(|d| d.get_temp::<usize>(index_id))
@@ -519,24 +533,8 @@ impl Queue {
                     }
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
                 });
-                let mut current = 0;
-                for (icon, label, action) in [
-                    (Icon::Inspect, "Inspect", Action::Inspect(job.id.clone())),
-                    (
-                        Icon::Clone,
-                        "Clone to submit",
-                        Action::Clone(job.id.clone()),
-                    ),
-                    (Icon::Rerun, "Rerun", Action::Rerun(job.id.clone())),
-                    (Icon::Stop, "Cancel job", Action::AskCancel(job.id.clone())),
-                ] {
-                    let cancel = matches!(action, Action::AskCancel(_));
-                    if (cancel && !job.state.is_active())
-                        || (!matches!(action, Action::Inspect(_))
-                            && (self.mode == crate::Mode::Http || self.busy))
-                    {
-                        continue;
-                    }
+                for (current, &(icon, label, action)) in actions.iter().enumerate() {
+                    let cancel = matches!(icon, Icon::Stop);
                     if cancel {
                         ui.separator();
                     }
@@ -564,10 +562,9 @@ impl Queue {
                     if btn.on_hover_cursor(CursorIcon::PointingHand).clicked()
                         || (by_key && current == index)
                     {
-                        result = Some(action);
+                        result = Some(action(job.id.clone()));
                         ui.close();
                     }
-                    current += 1;
                 }
                 ui.data_mut(|d| d.insert_temp(index_id, index));
             });
@@ -618,21 +615,9 @@ impl Queue {
             }
             return None;
         }
-        for (i, (icon, label)) in [
-            (Icon::Inspect, "Inspect"),
-            (Icon::Clone, "Clone to submit"),
-            (Icon::Rerun, "Rerun"),
-            (Icon::Stop, "Cancel"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if (i == 3 && !j.state.is_active())
-                || (i > 0 && (self.mode == crate::Mode::Http || self.busy))
-            {
-                continue;
-            }
-            let slot = r.width() / 4.;
+        let slot = r.width() / ROW_ACTIONS.len() as f32;
+        for (i, &(icon, label, action)) in self.available_actions(j).iter().enumerate() {
+            let cancel = matches!(icon, Icon::Stop);
             let b = area(
                 r.left() + i as f32 * slot + 1.,
                 r.center().y - 13.,
@@ -645,20 +630,17 @@ impl Queue {
                 b,
                 Some(icon),
                 "",
-                if i == 3 && ui.rect_contains_pointer(b) {
+                if cancel && ui.rect_contains_pointer(b) {
                     Kind::Destructive
                 } else {
                     Kind::Quiet
                 },
             );
-            if hit.on_hover_text(label).clicked() {
-                let id = j.id.clone();
-                return Some(match i {
-                    0 => Action::Inspect(id),
-                    1 => Action::Clone(id),
-                    2 => Action::Rerun(id),
-                    _ => Action::AskCancel(id),
-                });
+            if hit
+                .on_hover_text(if cancel { "Cancel" } else { label })
+                .clicked()
+            {
+                return Some(action(j.id.clone()));
             }
         }
         None
@@ -903,6 +885,30 @@ fn cell(
 mod tests {
     use super::*;
     use purr_top::client::{MockPurrClient, PurrClient};
+
+    #[tokio::test]
+    async fn menu_and_inline_actions_share_order_permissions_and_target() -> anyhow::Result<()> {
+        let mut job = MockPurrClient::default().get_job("48223").await?.record;
+        let mut queue = Queue::new(crate::Mode::Cli);
+        let available = queue.available_actions(&job);
+        assert_eq!(
+            available.iter().map(|a| a.1).collect::<Vec<_>>(),
+            ["Inspect", "Clone to submit", "Rerun", "Cancel job"]
+        );
+        let actions: Vec<_> = available.iter().map(|a| (a.2)(job.id.clone())).collect();
+        assert!(matches!(actions.as_slice(),
+            [Action::Inspect(i), Action::Clone(c), Action::Rerun(r), Action::AskCancel(a)]
+            if [i, c, r, a].into_iter().all(|id| id == &job.id)));
+        job.state = JobState::Completed;
+        assert_eq!(queue.available_actions(&job).len(), 3);
+        job.state = JobState::Running;
+        queue.busy = true;
+        assert_eq!(queue.available_actions(&job).len(), 1);
+        queue.busy = false;
+        queue.mode = crate::Mode::Http;
+        assert_eq!(queue.available_actions(&job).len(), 1);
+        Ok(())
+    }
 
     #[test]
     fn compact_node_names_only_combine_contiguous_ranges() {

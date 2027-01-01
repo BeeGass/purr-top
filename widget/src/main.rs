@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 use purr_top::{
     client::{Mode, PurrClient},
     model::JobState,
-    monitor::{Feed, Reader},
+    monitor::{Feed, Reader, next_delay},
     panel::{Frame, frame},
     templates::{Settings, Store},
 };
@@ -300,15 +300,6 @@ async fn read_counts(
     }
     *counts = Some((running, pending));
     false
-}
-
-fn next_delay(interval: Duration, offline: bool, consecutive_failures: &mut u32) -> Duration {
-    if !offline {
-        *consecutive_failures = 0;
-        return interval;
-    }
-    *consecutive_failures = (*consecutive_failures + 1).min(4);
-    interval.max(Duration::from_secs(1 << *consecutive_failures))
 }
 
 fn stream(opts: Options, client: &dyn PurrClient, settings: &Settings) -> Result<()> {

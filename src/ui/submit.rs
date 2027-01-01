@@ -459,47 +459,23 @@ impl SubmitForm {
         if !self.advanced {
             return changes;
         }
+        let mut edit = |cell: &mut Ui, label: &str, value: &mut String, hint: &str| {
+            changes |= input(cell, p, review, label, value, hint).changed();
+        };
         ui.columns_const(|[a, b, c]| {
-            changes |= input(a, p, review, "Nodes", &mut self.nodes, "1").changed();
-            changes |= input(
-                b,
-                p,
-                review,
-                "Priority",
-                &mut self.priority,
-                "0 for automatic",
-            )
-            .changed();
-            changes |= input(c, p, review, "GPU type", &mut self.gpu_type, "Any model").changed();
+            edit(a, "Nodes", &mut self.nodes, "1");
+            edit(b, "Priority", &mut self.priority, "0 for automatic");
+            edit(c, "GPU type", &mut self.gpu_type, "Any model");
         });
-        changes |= input(
+        edit(
             ui,
-            p,
-            review,
             "Working directory",
             &mut self.directory,
             "Current directory",
-        )
-        .changed();
+        );
         ui.columns_const(|[a, b]| {
-            changes |= input(
-                a,
-                p,
-                review,
-                "Environment",
-                &mut self.env,
-                "KEY=VALUE  (one per line)",
-            )
-            .changed();
-            changes |= input(
-                b,
-                p,
-                review,
-                "Checkpoint command",
-                &mut self.checkpoint,
-                "Optional",
-            )
-            .changed();
+            edit(a, "Environment", &mut self.env, "KEY=VALUE  (one per line)");
+            edit(b, "Checkpoint command", &mut self.checkpoint, "Optional");
         });
         if spare_switch(ui, p, self.spare).clicked() {
             self.set_spare(!self.spare);
@@ -570,10 +546,7 @@ impl SubmitForm {
             })
             .is_some_and(|result| result.inner);
         if changes {
-            self.spare = self.partition == "sweep";
-            if self.spare && self.gpus.trim() == "0" {
-                self.gpus = "1".into();
-            }
+            self.set_spare(self.partition == "sweep");
         }
         error(ui, p, review, "Partition");
         changes
@@ -1060,12 +1033,12 @@ mod tests {
                 events,
                 ..Default::default()
             };
-            drop(ctx.run(raw, |ctx| {
-                assert!(
-                    form.show(ctx, Palette::new(false), &templates, true, false)
-                        .is_none()
-                );
-            }));
+            ctx.begin_pass(raw);
+            assert!(
+                form.show(&ctx, Palette::new(false), &templates, true, false)
+                    .is_none()
+            );
+            ctx.end_pass().textures_delta.clear();
         };
         render(&mut form, vec![]);
         let original = form.review_current(true);

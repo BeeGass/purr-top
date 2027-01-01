@@ -31,7 +31,7 @@ def _decode_state(raw: str) -> dict:
     return state
 
 
-def _decode_graph(source: Path) -> tuple[dict, list, str]:
+def _decode_graph(source: Path) -> tuple[dict, list]:
     states = {}
     edges = []
     with source.open(encoding="utf-8") as graph:
@@ -72,14 +72,11 @@ def _decode_graph(source: Path) -> tuple[dict, list, str]:
     if reachable != states.keys():
         raise ValueError("TLC graph includes states disconnected from Init")
 
-    return states, edges, root
+    _check_witnesses(states, adjacency, root)
+    return states, edges
 
 
-def _check_witnesses(states: dict, edges: list, root: str) -> None:
-    adjacency = defaultdict(list)
-    for origin, destination, action in edges:
-        adjacency[origin].append((action, destination))
-
+def _check_witnesses(states: dict, adjacency: dict, root: str) -> None:
     def traverse(origin: str, action: str, **attributes: object) -> str:
         for label, destination in adjacency[origin]:
             state = states[destination]
@@ -117,8 +114,7 @@ def _check_witnesses(states: dict, edges: list, root: str) -> None:
 
 
 def _export(source: Path, destination: Path) -> None:
-    states, edges, root = _decode_graph(source)
-    _check_witnesses(states, edges, root)
+    states, edges = _decode_graph(source)
     with destination.open("w", encoding="utf-8") as records:
         for origin, target, action in edges:
             edge = {"action": action, "from": states[origin], "to": states[target]}

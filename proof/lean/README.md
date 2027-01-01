@@ -22,8 +22,9 @@ column and direction, `Keys.primary` ranks the selected column in that
 direction. `Keys.id` ranks the complete ID in ascending order for ties,
 including its spelling. Ranks are assigned in a common order across the
 two snapshots. `RowOrder::invalidate_changed` checks equal lengths and
-unchanged IDs and primary values at every position. `indices` separately
-requires the same column and direction.
+unchanged IDs and primary values at every position. `filter_into` separately
+requires the same column and direction. On a cache miss it filters before
+sorting and only caches the result if it contains every input position.
 
 - `reuse_valid` transfers the sorted permutation to the updated snapshot.
   `filtered_valid` proves exact multiplicities and sortedness after applying
@@ -34,7 +35,8 @@ requires the same column and direction.
 - `primary_change_invalidates` and `id_change_invalidates` demonstrate two
   row updates that break sortedness if a check is omitted.
 - `pack_fits`, `pack_order` and `descending_order` check the arithmetic of
-  the canonical numeric fast path. The high word contains the job number.
+  the [numeric key](../../src/model.rs) shared by the table and panel.
+  The high word contains the job number.
   The low word is zero for a plain job, or the task number plus one. Both
   words must fit in 32 bits. Subtracting a packed key from the maximum
   unsigned 64-bit value reverses the order. Rust tests cover conversion

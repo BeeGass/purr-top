@@ -120,6 +120,15 @@ async function testSideBars(icon, monitor, move, outside) {
             check(gap >= 0 && gap < 24 && y >= monitor.y &&
                 y + preview.height <= monitor.y + monitor.height,
             `Side panel at ${bar.x} opened at ${x},${y} with gap ${gap} and icon at ${center(icon)}`);
+            // A panel can animate its parent while the button keeps its own
+            // allocation. Keep the pointer over the preview during the move.
+            move(...center(preview));
+            await sleep(80);
+            bar.translation_y = 48;
+            await sleep(1300);
+            check(preview.mapped && Math.abs(center(preview)[1] - center(icon)[1]) <= 1,
+                'An open preview lost its anchor when the host panel moved');
+            bar.translation_y = 0;
             move(...outside);
             await waitFor(() => !preview.visible, 'Side panel stayed open after the pointer left');
         }

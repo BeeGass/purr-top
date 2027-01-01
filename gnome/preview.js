@@ -298,6 +298,5 @@ export class Preview {
             this.cpu.text += '   ·   ' + extra + (extra === 1 ? ' more job' : ' more jobs');
         this.more.text = extra ? '+' + extra + ' more' : '';
         this.more.visible = !this.open.visible && extra > 0;
-        return themeChanged || previous?.jobs.length !== data?.jobs.length;
     }
 }

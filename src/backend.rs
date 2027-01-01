@@ -7,7 +7,7 @@ use futures_util::StreamExt;
 use purr_top::{
     client::PurrClient,
     model::*,
-    monitor::{Feed, READ_TIMEOUT, Reader},
+    monitor::{Feed, READ_TIMEOUT, Reader, next_delay},
     templates::{Settings, Store, Templates},
 };
 use tokio::{
@@ -343,14 +343,10 @@ async fn snapshots(
     let mut reader = Reader::default();
     loop {
         let result = reader.read(client.as_ref()).await;
-        failures = if result.is_err() {
-            (failures + 1).min(4)
-        } else {
-            0
-        };
+        let backoff = next_delay(Duration::ZERO, result.is_err(), &mut failures);
         publish.send_modify(|feed| feed.update(result));
         ctx.request_repaint();
-        next_snapshot(failures, &wake, &news, &mut period).await;
+        next_snapshot(backoff, &wake, &news, &mut period).await;
     }
 }
 
@@ -370,7 +366,7 @@ async fn wait_interval(period: &mut watch::Receiver<Duration>, last: Timer, back
 }
 
 async fn next_snapshot(
-    failures: u32,
+    backoff: Duration,
     wake: &Notify,
     news: &Notify,
     period: &mut watch::Receiver<Duration>,
@@ -381,8 +377,8 @@ async fn next_snapshot(
     sleep(MIN_REFRESH).await;
     tokio::select! {
         _ = wake.notified() => {},
-        _ = news.notified(), if failures == 0 => {},
-        _ = wait_interval(period, last, Duration::from_secs(1 << failures)) => {},
+        _ = news.notified(), if backoff.is_zero() => {},
+        _ = wait_interval(period, last, backoff) => {},
     }
 }
 
@@ -420,7 +416,60 @@ async fn details(
 mod tests {
     use super::*;
     use futures_util::FutureExt;
-    use purr_top::client::MockPurrClient;
+    use purr_top::client::{EventStream, MockPurrClient};
+
+    struct BlockingDetail {
+        mock: MockPurrClient,
+        blocked_id: String,
+        started: Arc<Notify>,
+        cancelled: tokio::sync::Mutex<Option<oneshot::Sender<()>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl PurrClient for BlockingDetail {
+        async fn list_jobs(&self, filter: JobFilter) -> Result<Vec<JobRecord>> {
+            self.mock.list_jobs(filter).await
+        }
+
+        async fn get_job(&self, id: &str) -> Result<JobDetail> {
+            if id == self.blocked_id {
+                // The sender closes only when the in-flight read is dropped.
+                let _cancelled_when_dropped = self
+                    .cancelled
+                    .lock()
+                    .await
+                    .take()
+                    .context("The blocked detail was requested twice")?;
+                self.started.notify_one();
+                return std::future::pending().await;
+            }
+            self.mock.get_job(id).await
+        }
+
+        async fn list_gpus(&self) -> Result<Vec<GpuSlot>> {
+            self.mock.list_gpus().await
+        }
+
+        async fn submit_job(&self, spec: JobSpec) -> Result<JobRecord> {
+            self.mock.submit_job(spec).await
+        }
+
+        async fn cancel_job(&self, id: &str) -> Result<()> {
+            self.mock.cancel_job(id).await
+        }
+
+        async fn undo_last_cancel(&self) -> Result<Option<JobRecord>> {
+            self.mock.undo_last_cancel().await
+        }
+
+        async fn rerun_job(&self, id: &str) -> Result<JobRecord> {
+            self.mock.rerun_job(id).await
+        }
+
+        async fn stream_events(&self) -> Result<EventStream> {
+            self.mock.stream_events().await
+        }
+    }
 
     fn output() -> (Out, mpsc::Receiver<Update>) {
         let (tx, rx) = mpsc::channel(1);
@@ -575,22 +624,40 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn stale_detail_cannot_block_a_new_selection_or_exit() -> Result<()> {
-        let client = Arc::new(MockPurrClient::default());
-        let jobs = client.list_jobs(JobFilter::default()).await?;
+        let mock = MockPurrClient::default();
+        let jobs = mock.list_jobs(JobFilter::default()).await?;
+        let started = Arc::new(Notify::new());
+        let (cancelled, dropped) = oneshot::channel();
+        let client = Arc::new(BlockingDetail {
+            mock,
+            blocked_id: jobs[0].id.clone(),
+            started: started.clone(),
+            cancelled: tokio::sync::Mutex::new(Some(cancelled)),
+        });
+        let ctx = egui::Context::default();
+        let repaint = Arc::new(Notify::new());
+        ctx.set_request_repaint_callback({
+            let repaint = repaint.clone();
+            move |_| repaint.notify_one()
+        });
+        let deadline = Duration::from_secs(1);
         let (mut selector, selected) = inspector::channel();
         let scope = purr_top::client::DetailScope::Overview;
         selector.select(Some(&jobs[0].id), scope);
         let (_interval, period) = watch::channel(Duration::from_secs(2));
-        let task = tokio::spawn(details(client, selected, period, egui::Context::default()));
-        tokio::task::yield_now().await;
+        let task = tokio::spawn(details(client, selected, period, ctx));
+        timeout(deadline, started.notified()).await?;
+        assert!(selector.receive().is_none());
+
         selector.select(Some(&jobs[1].id), scope);
-        tokio::task::yield_now().await;
+        assert!(timeout(deadline, dropped).await?.is_err());
+        timeout(deadline, repaint.notified()).await?;
         let Some(Ok(detail)) = selector.receive() else {
             anyhow::bail!("Missing latest job")
         };
         assert_eq!(detail.record.id, jobs[1].id);
         drop(selector);
-        timeout(Duration::from_secs(1), task).await??;
+        timeout(deadline, task).await??;
         Ok(())
     }
 
@@ -602,17 +669,17 @@ mod tests {
             news.notify_one();
         }
         let start = tokio::time::Instant::now();
-        next_snapshot(4, &wake, &news, &mut period).await;
+        next_snapshot(Duration::from_secs(16), &wake, &news, &mut period).await;
         // Tokio rounds each sleep to its timer resolution.
         let slack = Duration::from_millis(5);
         let backoff = Duration::from_secs(16);
         assert!((backoff..=backoff + slack).contains(&start.elapsed()));
         wake.notify_one();
         let start = tokio::time::Instant::now();
-        next_snapshot(4, &wake, &news, &mut period).await;
+        next_snapshot(Duration::from_secs(16), &wake, &news, &mut period).await;
         assert!((MIN_REFRESH..=MIN_REFRESH + slack).contains(&start.elapsed()));
         let start = tokio::time::Instant::now();
-        next_snapshot(0, &wake, &news, &mut period).await;
+        next_snapshot(Duration::ZERO, &wake, &news, &mut period).await;
         assert!((MIN_REFRESH..=MIN_REFRESH + slack).contains(&start.elapsed()));
         assert!(news.notified().now_or_never().is_none());
     }

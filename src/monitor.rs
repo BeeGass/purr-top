@@ -69,6 +69,17 @@ pub struct Feed {
     pub offline: Option<String>,
 }
 
+/// Advance the shared retry floor. A successful read restores the requested interval.
+#[must_use]
+pub fn next_delay(interval: Duration, offline: bool, consecutive_failures: &mut u32) -> Duration {
+    if !offline {
+        *consecutive_failures = 0;
+        return interval;
+    }
+    *consecutive_failures = consecutive_failures.saturating_add(1).min(4);
+    interval.max(Duration::from_secs(1 << *consecutive_failures))
+}
+
 /// Read and combine scheduler data while caching CPU capacity.
 #[derive(Default)]
 pub struct Reader {

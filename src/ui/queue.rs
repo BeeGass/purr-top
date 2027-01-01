@@ -158,24 +158,18 @@ impl Queue {
     pub(crate) fn reindex(&mut self, reset: bool) {
         self.cursor.set(None);
         let jobs = &self.data.jobs;
-        self.visible.clear();
-        let order = self.order.indices(jobs, self.sort, self.descending);
-        // Scope counts describe the current search and partition before applying states.
+        // Count states across the current query before applying the state filter.
         self.counts.fill(0);
-        let query = JobFilter {
-            search: self.filter.search.clone(),
-            partition: self.filter.partition.clone(),
-            ..Default::default()
-        };
-        for &i in order {
-            let j = &jobs[i];
-            if query.matches(j) {
-                self.counts[j.status() as usize] += 1;
-                if self.filter.states.is_empty() || self.filter.states.contains(&j.status()) {
-                    self.visible.push(i)
+        let all = self.filter.partition.is_none() && self.filter.search.trim().is_empty();
+        self.order
+            .filter_into(jobs, self.sort, self.descending, &mut self.visible, |job| {
+                if !all && !self.filter.in_scope(job) {
+                    return false;
                 }
-            }
-        }
+                let status = job.status();
+                self.counts[status as usize] += 1;
+                self.filter.states.is_empty() || self.filter.states.contains(&status)
+            });
         if reset {
             self.reveal = true;
             self.cancellation = None;

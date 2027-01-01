@@ -48,4 +48,7 @@ jobs:
           curl -fsSL --retry 3 -o "$TLA2TOOLS" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
           echo "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c  $TLA2TOOLS" | sha256sum -c -
           bash proof/tla/check.sh
-          cargo test --locked --bin purr-top inspector::replay::replay_tlc_graph -- --exact --ignored --nocapture
+          set -o pipefail
+          cargo test --locked --bin purr-top inspector::replay::replay_tlc_graph -- --exact --ignored --nocapture \
+            | tee "$RUNNER_TEMP/replay.log"
+          grep -F 'Replayed all 2040 Inspector transitions over 578 states' "$RUNNER_TEMP/replay.log"

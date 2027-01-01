@@ -16,20 +16,19 @@ spec_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 cd "$spec_dir"
 
 java -Xmx768m -Djava.io.tmpdir="$scratch" -cp "$tla_jar" tla2sany.SANY Inspector.tla
-java -Xmx768m -XX:+UseParallelGC -Djava.io.tmpdir="$scratch" -cp "$tla_jar" tlc2.TLC \
-    -workers 1 -metadir "$scratch/small" -noGenerateSpecTE \
-    -config InspectorSmall.cfg Inspector
-java -Xmx768m -XX:+UseParallelGC -Djava.io.tmpdir="$scratch" -cp "$tla_jar" tlc2.TLC \
-    -workers 1 -metadir "$scratch/full" -noGenerateSpecTE \
-    -dump dot,actionlabels "$scratch/Inspector.dot" \
-    -config Inspector.cfg Inspector
+check_inspector() {
+    local config=$1
+    shift
+    java -Xmx768m -XX:+UseParallelGC -Djava.io.tmpdir="$scratch" -cp "$tla_jar" tlc2.TLC \
+        -workers 1 -metadir "$scratch/$config" -noGenerateSpecTE -config "$config.cfg" "$@" Inspector
+}
+check_inspector InspectorSmall
+check_inspector Inspector -dump dot,actionlabels "$scratch/Inspector.dot"
 
 # Check that the mutation violates the intended invariant and fails for no
 # other reason. An invalid configuration must never pass the negative test.
 mutant_code=0
-java -Xmx768m -XX:+UseParallelGC -Djava.io.tmpdir="$scratch" -cp "$tla_jar" tlc2.TLC \
-    -workers 1 -metadir "$scratch/mutant" -noGenerateSpecTE \
-    -config InspectorJobIdOnly.cfg Inspector >"$scratch/mutant.log" 2>&1 || mutant_code=$?
+check_inspector InspectorJobIdOnly >"$scratch/mutant.log" 2>&1 || mutant_code=$?
 cat "$scratch/mutant.log"
 if [[ "$mutant_code" != 12 ]] || ! grep -Fq 'Invariant ViewOwnsSelection is violated' "$scratch/mutant.log"; then
     printf '%s\n' 'The job-ID-only mutant did not fail ViewOwnsSelection.' >&2
