@@ -15,14 +15,16 @@ jobs:
   dev-ancestry:
     runs-on: ubuntu-slim
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify that the pull request promotes a reviewed dev tree
+      - name: Apply the base branch policy to the proposed head and merge
         env:
+          BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          bash scripts/check_promotion.sh --self-test
-          bash scripts/check_promotion.sh --promote "$PR_HEAD" refs/remotes/origin/dev
-          bash scripts/check_promotion.sh --clean HEAD
+          policy="$RUNNER_TEMP/check_promotion.sh"
+          git show "$BASE:scripts/check_promotion.sh" > "$policy"
+          bash "$policy" --promote "$PR_HEAD" refs/remotes/origin/dev
+          bash "$policy" --promote HEAD refs/remotes/origin/dev

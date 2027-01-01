@@ -1,0 +1,204 @@
+"""Validate and stage the complete purr-top release."""
+
+import argparse
+import hashlib
+from pathlib import Path, PurePosixPath
+import re
+import tarfile
+import tomllib
+from zlib import error as CompressionError
+
+__all__ = ["main"]
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "https://github.com/BeeGass/purr-top"
+PACKAGES = {"purr-top": "Cargo.toml", "purr-top-widget": "widget/Cargo.toml"}
+TARGETS = (
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+)
+
+
+def _version(root: Path, tag: str | None) -> str:
+    versions = {
+        name: tomllib.loads((root / path).read_text(encoding="utf-8"))["package"]["version"]
+        for name, path in PACKAGES.items()
+    }
+    version = versions["purr-top"]
+    if not isinstance(version, str) or not re.fullmatch(
+        r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", version
+    ):
+        raise ValueError(f"Invalid release version {version!r}")
+    if versions["purr-top-widget"] != version:
+        raise ValueError("The app and widget Cargo.toml versions must match")
+    packages = tomllib.loads((root / "Cargo.lock").read_text(encoding="utf-8"))["package"]
+    for name in PACKAGES:
+        locked = [p["version"] for p in packages if p["name"] == name and "source" not in p]
+        if locked != [version]:
+            raise ValueError(f"Cargo.lock must contain exactly one local {name} at {version}")
+    if tag is not None and tag != f"v{version}":
+        raise ValueError(f"Tag {tag!r} must match v{version}")
+    return version
+
+
+def _check_archive(path: Path, package: str, target: str) -> None:
+    root = path.name.removesuffix(".tar.gz")
+    windows = target.endswith("-windows-msvc")
+    binary = f"{package}.exe" if windows else package
+    names = {binary, "LICENSE"}
+    if package == "purr-top":
+        names.update(
+            {
+                "licenses/OFL.txt",
+                "licenses/FALLBACK-NOTICES.txt",
+                "licenses/Apache-2.0.txt",
+            }
+        )
+    elif "-linux-" in target:
+        names.update(
+            {
+                "gnome/cat.svg",
+                "gnome/extension.js",
+                "gnome/install.sh",
+                "gnome/metadata.json",
+                "gnome/preview.js",
+                "gnome/stylesheet.css",
+                "examples/polybar/config.ini",
+                "examples/waybar/cat.svg",
+                "examples/waybar/config.jsonc",
+                "examples/waybar/style.css",
+            }
+        )
+    required = {f"{root}/{name}" for name in names}
+    directories = {
+        str(parent)
+        for member in required
+        for parent in PurePosixPath(member).parents
+        if parent != PurePosixPath(".")
+    }
+    seen = set()
+    with tarfile.open(path, "r:gz") as archive:
+        for member in archive:
+            name = member.name
+            if name in seen:
+                raise ValueError(f"{path.name} has duplicate member {name!r}")
+            seen.add(name)
+            if member.mode & 0o7000:
+                raise ValueError(f"{path.name} has special permission bits on {name!r}")
+            if member.isdir() and name in directories and member.size == 0:
+                continue
+            if (
+                name not in required
+                or member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE)
+                or member.issparse()
+                or member.size <= 0
+            ):
+                raise ValueError(f"{path.name} has an unexpected, unsafe or empty member {name!r}")
+            if name == f"{root}/{binary}" and not windows and member.mode & 0o111 != 0o111:
+                raise ValueError(f"{path.name} has a non-executable binary {name!r}")
+            required.remove(name)
+        if required:
+            raise ValueError(f"{path.name} is missing members {sorted(required)}")
+        # Read through the gzip footer and reject extra data after the tar end marker.
+        while chunk := archive.fileobj.read(65536):
+            if chunk.strip(b"\0"):
+                raise ValueError(f"{path.name} has data after its tar end marker")
+
+
+def _notes(version: str, run_id: int) -> str:
+    docs = f"{REPO}/blob/v{version}/docs"
+    return f"""# purr-top v{version}
+
+Choose the archives for your operating system and CPU architecture. The desktop app
+and widget install independently.
+
+- **Desktop app** (`purr-top-{version}-<target>.tar.gz`). Extract the archive and run
+  `purr-top --backend mock` to try the queue without a scheduler.
+  See the [installation guide]({docs}/installation.md) for platform requirements.
+- **Queue widget** (`purr-top-widget-{version}-<target>.tar.gz`). Extract the archive and
+  run `purr-top-widget --backend mock --format tooltip --once` to preview a queue.
+  See the [widget guide]({docs}/widget.md) for GNOME, Waybar and Polybar setup.
+
+The Windows executables have the `.exe` extension. These downloads include no scheduler.
+
+Compare each downloaded archive's SHA-256 digest with its entry in `SHA256SUMS`.
+Use `gh attestation verify <archive> --repo BeeGass/purr-top` to verify its build
+provenance. See the [build and verification run]({REPO}/actions/runs/{run_id}).
+"""
+
+
+def _stage(directory: Path, version: str, run_id: int, *, verify: bool) -> None:
+    if run_id < 1:
+        raise ValueError("The workflow run ID must be positive")
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError(f"Expected a release directory at {directory}")
+    archives = {
+        f"{package}-{version}-{target}.tar.gz": (package, target)
+        for package in PACKAGES
+        for target in TARGETS
+    }
+    files = {path.name: path for path in directory.iterdir()}
+    expected = set(archives)
+    if verify:
+        expected.update({"SHA256SUMS", "release.md"})
+    if expected != files.keys():
+        raise ValueError(
+            f"Release inventory mismatch. Missing {sorted(expected - files.keys())}, "
+            f"unexpected {sorted(files.keys() - expected)}"
+        )
+    for path in files.values():
+        if path.is_symlink() or not path.is_file() or not path.stat().st_size:
+            raise ValueError(f"Invalid or empty release file {path.name!r}")
+
+    checksums = []
+    for name, (package, target) in sorted(archives.items()):
+        path = files[name]
+        _check_archive(path, package, target)
+        with path.open("rb") as archive:
+            digest = hashlib.file_digest(archive, "sha256").hexdigest()
+        checksums.append(f"{digest}  {name}\n")
+
+    metadata = {
+        "SHA256SUMS": "".join(checksums).encode("utf-8"),
+        "release.md": _notes(version, run_id).encode("utf-8"),
+    }
+    for name, content in metadata.items():
+        path = directory / name
+        if verify:
+            if path.read_bytes() != content:
+                raise ValueError(f"{name} does not match the verified release")
+        else:
+            with path.open("xb") as output:
+                output.write(content)
+
+
+def main() -> None:
+    """Read a release version, stage verified archives or check an existing payload."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("version").add_argument("--tag")
+    for command in ("prepare", "verify"):
+        stage = commands.add_parser(command)
+        stage.add_argument("directory", type=Path)
+        stage.add_argument("--run-id", required=True, type=int)
+        if command == "verify":
+            stage.add_argument("--tag", required=True)
+    options = parser.parse_args()
+    try:
+        version = _version(ROOT, getattr(options, "tag", None))
+        if options.command == "version":
+            print(version)
+        else:
+            _stage(
+                options.directory, version, options.run_id, verify=options.command == "verify"
+            )
+    except (
+        ValueError, OSError, KeyError, TypeError, EOFError, tarfile.TarError, CompressionError
+    ) as error:
+        parser.exit(1, f"Release verification failed. {error}\n")
+
+
+if __name__ == "__main__":
+    main()

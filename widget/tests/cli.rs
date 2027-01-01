@@ -28,15 +28,7 @@ fn plain_text_reads_only_the_queue() -> Result<()> {
     fs::DirBuilder::new().mode(0o700).create(&path)?;
     let directory = TestDirectory(path);
     let scheduler = directory.0.join("purr");
-    let script = r#"#!/bin/sh
-set -eu
-printf '%s\n' "$*" >> "$0.calls"
-if [ "$*" != 'queue --json' ]; then
-    exit 1
-fi
-printf '%s\n' '{"jobs":[{"job_id":11,"job_state":["RUNNING"]},{"job_id":12,"job_state":["PENDING"]}]}'
-"#;
-    fs::write(&scheduler, script)?;
+    fs::write(&scheduler, include_str!("queue.sh"))?;
     fs::set_permissions(&scheduler, fs::Permissions::from_mode(0o700))?;
     let output = Command::new(env!("CARGO_BIN_EXE_purr-top-widget"))
         .env("PURR_BIN", &scheduler)
