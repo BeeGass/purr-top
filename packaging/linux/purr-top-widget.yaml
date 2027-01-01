@@ -1,0 +1,62 @@
+name: purr-top-widget
+arch: ${PURR_TOP_PACKAGE_ARCH}
+version: ${PURR_TOP_PACKAGE_VERSION}
+version_schema: semver
+release: "1"
+section: utils
+priority: optional
+maintainer: BeeGass <BeeGass@users.noreply.github.com>
+description: Read-only purr queue widget for GNOME Shell and custom bars
+homepage: https://github.com/BeeGass/purr-top
+license: MIT
+umask: 0o022
+disable_globbing: true
+contents:
+  - src: purr-top-widget/purr-top-widget
+    dst: /usr/bin/purr-top-widget
+    file_info:
+      mode: 0755
+  - src: purr-top-widget/LICENSE
+    dst: /usr/share/doc/purr-top-widget/copyright
+    packager: deb
+  - src: purr-top-widget/LICENSE
+    dst: /usr/share/licenses/purr-top-widget/LICENSE
+    packager: archlinux
+  - src: purr-top-widget/LICENSE
+    dst: /usr/share/licenses/purr-top-widget/LICENSE
+    packager: rpm
+    type: license
+  - src: purr-top-widget/gnome/extension.js
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/extension.js
+  - src: purr-top-widget/gnome/preview.js
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/preview.js
+  - src: purr-top-widget/gnome/stylesheet.css
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/stylesheet.css
+  - src: purr-top-widget/gnome/metadata.json
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/metadata.json
+  - src: purr-top-widget/gnome/cat.svg
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/cat.svg
+  - src: /usr/bin/purr-top-widget
+    dst: /usr/share/gnome-shell/extensions/purr-top@beegass.github.io/purr-top-widget
+    type: symlink
+  - src: purr-top-widget/examples/polybar/config.ini
+    dst: /usr/share/purr-top/examples/polybar/config.ini
+  - src: purr-top-widget/examples/waybar/cat.svg
+    dst: /usr/share/purr-top/examples/waybar/cat.svg
+  - src: purr-top-widget/examples/waybar/config.jsonc
+    dst: /usr/share/purr-top/examples/waybar/config.jsonc
+  - src: purr-top-widget/examples/waybar/style.css
+    dst: /usr/share/purr-top/examples/waybar/style.css
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${PURR_TOP_PACKAGE_GLIBC})
+      - libgcc-s1
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_${PURR_TOP_PACKAGE_GLIBC})(64bit)
+      - libgcc_s.so.1()(64bit)
+  archlinux:
+    depends:
+      - glibc>=${PURR_TOP_PACKAGE_GLIBC}
+      - libgcc_s.so
