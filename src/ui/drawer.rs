@@ -1,7 +1,7 @@
 use chrono::{DateTime, Local};
 use egui::{
     Align, Align2, Area, Color32, Context, CursorIcon, Frame, Id, Label, Layout, Margin, Order,
-    Rect, RichText, ScrollArea, Sense, Ui, WidgetInfo, WidgetType, vec2,
+    Rect, RichText, Role, ScrollArea, Sense, Ui, WidgetInfo, vec2,
 };
 use purr_top::model::{GpuRole, GpuSlot, JobDetail, JobEvent, JobRecord, Status};
 
@@ -94,7 +94,7 @@ impl Drawer {
         data: DrawerData<'_>,
     ) -> Option<Action> {
         let slide = ctx.animate_bool_with_time_and_easing(
-            Id::new("drawer-slide"),
+            Id::unique("drawer-slide"),
             data.open,
             if data.instant { 0.0 } else { 0.18 },
             egui::emath::easing::cubic_out,
@@ -112,7 +112,7 @@ impl Drawer {
         }
         let size = vec2(420_f32.min(screen.width()), screen.height());
         let origin = screen.right_top() - vec2(size.x * slide, 0.);
-        Area::new(Id::new("job-drawer"))
+        Area::new(Id::unique("job-drawer"))
             .order(Order::Foreground)
             .fixed_pos(origin)
             .default_size(size)
@@ -164,7 +164,7 @@ impl Drawer {
                         self.logs(ui, p, detail, data.read_only);
                     } else {
                         ScrollArea::vertical()
-                            .id_salt(("job-content", &job.id, self.tab))
+                            .id_salt(("job-content", &job.id, std::mem::discriminant(&self.tab)))
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 let gutter = if size.y < 600. { 16 } else { 24 };
@@ -219,7 +219,7 @@ impl Drawer {
                 let mut label = title;
                 label.max.x -= 36.;
                 if fit(ui, label, &job.name, semibold(20.), p.text, false) {
-                    ui.interact(label, ui.id().with("job-name"), Sense::hover())
+                    ui.interact(label, ui.scope_id().with("job-name"), Sense::hover())
                         .on_hover_text(&job.name);
                 }
                 let close =
@@ -345,9 +345,8 @@ impl Drawer {
                             self.tab = tab;
                         }
                         let active = self.tab == tab;
-                        response.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::Button, true, active, text)
-                        });
+                        response
+                            .widget_info(|| WidgetInfo::selected(Role::Button, true, active, text));
                         if response.hovered() || response.has_focus() {
                             ui.painter()
                                 .rect_filled(rect.shrink2(vec2(0., 4.)), 6., p.hover);
@@ -433,7 +432,7 @@ impl Drawer {
                 .why_suggestions
                 .iter()
                 .enumerate()
-                .any(|(i, _)| self.copied(ui, ui.id().with(("suggestion", i))));
+                .any(|(i, _)| self.copied(ui, ui.scope_id().with(("suggestion", i))));
             ui.horizontal(|ui| {
                 ui.label(
                     RichText::new("Suggestions")
@@ -446,7 +445,7 @@ impl Drawer {
                 });
             });
             for (i, text) in detail.why_suggestions.iter().enumerate() {
-                let id = ui.id().with(("suggestion", i));
+                let id = ui.scope_id().with(("suggestion", i));
                 let copied = self.copied(ui, id);
                 let col = if copied {
                     p.ink(Status::Running)
@@ -540,7 +539,7 @@ impl Drawer {
             if !spec.command.is_empty() {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if self.copy_button(ui, p, "command", "Copy", true) {
-                        self.copy(ui, Id::new("command"), spec.command.clone());
+                        self.copy(ui, Id::unique("command"), spec.command.clone());
                     }
                 });
             }
@@ -582,7 +581,7 @@ impl Drawer {
     }
 
     fn copy_button(&self, ui: &mut Ui, p: Palette, key: &str, label: &str, enabled: bool) -> bool {
-        let copied = self.copied(ui, Id::new(key));
+        let copied = self.copied(ui, Id::unique(key));
         let (glyph, text) = if copied {
             (Icon::Check, "Copied")
         } else {
@@ -622,7 +621,7 @@ impl Drawer {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let lines = self.log_view.lines(&detail.log_tail);
                         if self.copy_button(ui, p, "log-tail", "Copy all", !lines.is_empty()) {
-                            self.copy(ui, Id::new("log-tail"), lines.join("\n"));
+                            self.copy(ui, Id::unique("log-tail"), lines.join("\n"));
                         }
                     });
                 });
@@ -673,7 +672,7 @@ impl Drawer {
             });
             // Freeze the visible tail on manual scroll. The backend keeps
             // following the job, so a resume always jumps to current output.
-            let bottom = output.state.offset.y + output.inner_rect.height();
+            let bottom = output.state.clamped_offset().y + output.inner_rect.height();
             if following && bottom + 1. < output.content_size.y {
                 self.log_view = LogView::Paused(detail.log_tail.clone());
                 ui.ctx().request_repaint();
@@ -961,13 +960,14 @@ mod tests {
         super::super::theme::fonts(&ctx);
         let render = |events| {
             let mut action = None;
-            let output = ctx.run(
+            let output = crate::ui::test_frame(
+                &ctx,
                 RawInput {
                     events,
                     ..Default::default()
                 },
-                |ctx| {
-                    CentralPanel::default().show(ctx, |ui| {
+                |ui| {
+                    CentralPanel::default().show(ui, |ui| {
                         action = gpu_assignment(ui, Palette::new(false), &slot, "94");
                     });
                 },
