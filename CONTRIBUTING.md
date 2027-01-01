@@ -6,6 +6,8 @@ Run the [workspace checks](docs/API_AND_VERIFICATION.md) relevant to your change
 
 Keep the PR up to date with its base. Both branches require **green**, **title** and **release-integrity**. The last check covers action pins, workflow syntax, package versions, release tests and source guardrails. Add every new CI job to the dependencies of `green`. Update external actions with their full commit SHA and a version comment.
 
+PRs into both branches always run full CI. After a squash merge, GitHub automatically deletes the merged topic branch. Protected branches remain in place. The [push policy](docs/API_AND_VERIFICATION.md#when-ci-reuses-a-passing-matrix) explains how to reproduce a queue simulation and when CI repeats the full matrix.
+
 ## Promote to main
 
 `main` receives reviewed product trees from `dev` through promotion pull requests. Keep private development files and recent run artifacts out of the published tree. The check accepts an unchanged public ancestor of `dev` or the product tree of a `dev` ancestor after excluding the development paths enforced by [the promotion script](scripts/check_promotion.sh).

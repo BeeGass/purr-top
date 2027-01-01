@@ -37,6 +37,34 @@ suite which deliberately triggers each diagnostic. Run `cargo deny --locked
 check licenses sources` with cargo-deny to verify dependency licensing and
 origins.
 
+## When CI reuses a passing matrix
+
+Every PR into `dev` or `main`, manual CI run and Sunday backstop runs the
+full platform, license and model checks. The weekly run starts at 03:17 UTC
+on the default branch. Select **CI → Run workflow** to request a full run
+for either branch at any time.
+
+On a protected push, [the evidence check](../scripts/ci_evidence.py)
+requires one merged PR, a single-parent squash over the previous tip and
+a complete successful PR run. GitHub's local model workflow record identifies
+the tested merge even after the topic branch is deleted. Its parents must be
+the previous tip and the PR head, and its Git tree must equal the pushed
+tree. API errors, incomplete or ambiguous evidence, other merge shapes
+and changes to CI definitions all select the full matrix.
+
+Every run checks release integrity and compares 64 new panel snapshots
+with a full-sort reference. Run `N` covers seeds `64N` through `64N + 63`.
+Retries reuse the same range. Reproduce a run by copying its numeric ID
+from the Actions URL, for example
+
+```sh
+PURR_TOP_QUEUE_RUN=53117156950 cargo test --locked -p purr-top --lib --no-default-features \
+  panel::summary::tests::seeded_preview_matches_full_sort -- --exact --nocapture
+```
+
+The `green` job checks the expected results for the selected path.
+The `no-harness` check on `main` runs separately on every promotion and push.
+
 ## Public interfaces
 
 | Boundary | Contract |

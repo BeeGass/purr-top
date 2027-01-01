@@ -25,6 +25,8 @@ class WorkflowTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             for name, job, field, replacement, message in [
                 ("ci.yml", "green", "needs", ["release-integrity"], "every other"),
+                ("ci.yml", "queue-simulation", "if", "false", "every CI event"),
+                ("ci.yml", "linux", "if", "github.event_name != 'push'", "default to full"),
                 ("release.yml", "publish", "if", "startsWith(github.ref, 'refs/tags/')", "tag push"),
                 ("release.yml", "archives", "strategy", {"matrix": {"include": []}}, "inventory"),
             ]:

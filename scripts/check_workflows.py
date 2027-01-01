@@ -31,6 +31,13 @@ def _check(path: Path) -> None:
         required = set(jobs) - {"green"}
         if "release-integrity" not in required or set(jobs["green"]["needs"]) != required:
             raise ValueError("green must depend on release-integrity and every other CI job")
+        for name in ("release-integrity", "queue-simulation"):
+            if "if" in jobs[name] or "needs" in jobs[name]:
+                raise ValueError(f"{name} must run independently on every CI event")
+        for name in ("desktop", "linux", "licences", "models"):
+            if (jobs[name].get("needs") != "release-integrity"
+                    or jobs[name].get("if") != "needs.release-integrity.outputs.reuse != 'true'"):
+                raise ValueError(f"{name} must default to full CI without verified evidence")
     if path.name == "release.yml":
         matrix = jobs["archives"]["strategy"]["matrix"]["include"]
         if sorted(row["target"] for row in matrix) != sorted(TARGETS):

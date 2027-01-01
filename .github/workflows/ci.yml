@@ -5,12 +5,15 @@ on:
     branches: [main, dev]
   pull_request:
     branches: [main, dev]
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -19,9 +22,16 @@ env:
 jobs:
   release-integrity:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    outputs:
+      reuse: ${{ steps.evidence.outcome == 'success' && steps.evidence.outputs.reuse == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
+          fetch-depth: 2
           persist-credentials: false
       - name: Install the verified workflow linter
         working-directory: ${{ runner.temp }}
@@ -41,8 +51,34 @@ jobs:
         run: |
           bash scripts/verify_fast.sh --stage 0
           git ls-files -z '*.sh' | xargs -0 shellcheck -x -S warning
+      - name: Look for a full PR run on this exact merge tree
+        if: github.event_name == 'push'
+        id: evidence
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -B scripts/ci_evidence.py
+
+  queue-simulation:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Compare a fresh queue range with the full-sort reference
+        env:
+          PURR_TOP_QUEUE_RUN: ${{ github.run_id }}
+        run: |
+          set -o pipefail
+          cargo test --locked -p purr-top --lib --no-default-features \
+            panel::summary::tests::seeded_preview_matches_full_sort -- --exact --nocapture \
+            | tee "$RUNNER_TEMP/simulation.log"
+          grep -F "Verified 64 queue snapshots for run $PURR_TOP_QUEUE_RUN" "$RUNNER_TEMP/simulation.log"
 
   linux:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -86,6 +122,8 @@ jobs:
           retention-days: 14
 
   desktop:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -119,6 +157,8 @@ jobs:
           if ($calls.Count -ne 1 -or $calls[0] -ne 'queue --json') { throw "Unexpected CLI calls: $calls" }
 
   licences:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -129,11 +169,13 @@ jobs:
           command: check licenses sources
 
   models:
+    needs: release-integrity
+    if: needs.release-integrity.outputs.reuse != 'true'
     uses: ./.github/workflows/models.yml
 
   green:
     if: always()
-    needs: [release-integrity, linux, desktop, licences, models]
+    needs: [release-integrity, queue-simulation, linux, desktop, licences, models]
     runs-on: ubuntu-slim
     env:
       RESULTS: ${{ toJSON(needs) }}
@@ -143,8 +185,14 @@ jobs:
           python3 - <<'PY'
           import json, os
           jobs = json.loads(os.environ["RESULTS"])
+          reuse = (os.environ["GITHUB_EVENT_NAME"] == "push" and
+                   jobs["release-integrity"].get("outputs", {}).get("reuse") == "true")
+          matrix = {"linux", "desktop", "licences", "models"}
+          if not matrix.union({"release-integrity", "queue-simulation"}).issubset(jobs):
+              raise SystemExit("Missing CI job results.")
           for name, job in jobs.items():
+              expected = "skipped" if reuse and name in matrix else "success"
               print(name, job["result"])
-          if not jobs or any(job["result"] != "success" for job in jobs.values()):
-              raise SystemExit("Every CI job must pass.")
+              if job["result"] != expected:
+                  raise SystemExit(f"Expected {name} to report {expected}.")
           PY
