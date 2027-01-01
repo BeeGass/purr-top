@@ -67,6 +67,10 @@ export default class PurrTop extends Extension {
         button.preview = this._view.actor;
         Main.layoutManager.addTopChrome(button.preview);
         Main.panel.addToStatusArea('purr-top', button);
+        button.connect('notify::allocation', () => {
+            if (button.preview.visible)
+                positionPreview(button);
+        });
         for (const actor of [button, button.preview])
             actor.connect('notify::hover', () => this._hover());
         button.connect('notify::mapped', () => {
@@ -191,6 +195,7 @@ export default class PurrTop extends Extension {
                 return;
             this._button.preview.sessionsource = session.socket ? 'window' : 'widget';
             this._view.update(frame);
+            // A custom bar may translate its parent without reallocating our button.
             this._reveal(session);
         }
     }

@@ -8,6 +8,7 @@ use purr_top::{
     templates::{Density, Settings},
 };
 use std::{
+    cell::Cell,
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
@@ -18,6 +19,10 @@ pub(crate) struct Queue {
     pub(crate) data: Arc<Snapshot>,
     pub(crate) selected: Option<String>,
     pub(crate) visible: Vec<usize>,
+    order: super::index::RowOrder,
+    cursor: Cell<Option<Location>>,
+    held_cards: usize,
+    borrowed_cards: usize,
     pub(super) cards: BTreeMap<String, super::table::Placement>,
     pub(super) sort: Column,
     pub(super) descending: bool,
@@ -40,6 +45,12 @@ pub(crate) struct Queue {
 
 pub(crate) const COMMAND_HEIGHT: f32 = 52.;
 pub(crate) const SEARCH: &str = "job-search";
+
+#[derive(Clone, Copy, Default)]
+struct Location {
+    visible: Option<usize>,
+    record: Option<usize>,
+}
 
 struct Cancellation {
     job_id: String,
@@ -66,6 +77,10 @@ impl Queue {
             data: Arc::default(),
             selected: None,
             visible: vec![],
+            order: Default::default(),
+            cursor: Cell::new(None),
+            held_cards: 0,
+            borrowed_cards: 0,
             cards: BTreeMap::new(),
             sort: Column::Id,
             descending: true,
@@ -101,7 +116,14 @@ impl Queue {
         {
             self.cancellation = None;
         }
+        self.order.invalidate_changed(&self.data.jobs, &snap.jobs);
         self.cards = super::table::assignments(&snap.gpus);
+        self.held_cards = 0;
+        self.borrowed_cards = 0;
+        for card in &snap.gpus {
+            self.held_cards += usize::from(card.owner_job.is_some() || card.guest_job.is_some());
+            self.borrowed_cards += usize::from(card.guest_job.is_some());
+        }
         self.data = snap;
         self.offline = None;
         self.cpus = 0;
@@ -112,7 +134,9 @@ impl Queue {
         let day = chrono::Utc::now().timestamp() - 86400;
         self.reclaimed.retain(|_, at| *at >= day);
         for j in &self.data.jobs {
-            self.partitions.insert(j.partition.clone());
+            if !self.partitions.contains(&j.partition) {
+                self.partitions.insert(j.partition.clone());
+            }
             if j.state == JobState::Running {
                 self.active += 1;
                 self.guests += usize::from(j.status() == Status::Guest);
@@ -132,26 +156,20 @@ impl Queue {
     }
 
     pub(crate) fn reindex(&mut self, reset: bool) {
+        self.cursor.set(None);
         let jobs = &self.data.jobs;
-        self.visible.clear();
-        // Scope counts describe the current search and partition before applying states.
+        // Count states across the current query before applying the state filter.
         self.counts.fill(0);
-        let query = JobFilter {
-            search: self.filter.search.clone(),
-            partition: self.filter.partition.clone(),
-            ..Default::default()
-        };
-        for (i, j) in jobs.iter().enumerate() {
-            if query.matches(j) {
-                self.counts[j.status() as usize] += 1;
-                if self.filter.states.is_empty() || self.filter.states.contains(&j.status()) {
-                    self.visible.push(i)
+        let all = self.filter.partition.is_none() && self.filter.search.trim().is_empty();
+        self.order
+            .filter_into(jobs, self.sort, self.descending, &mut self.visible, |job| {
+                if !all && !self.filter.in_scope(job) {
+                    return false;
                 }
-            }
-        }
-        self.visible.sort_unstable_by(|&a, &b| {
-            compare_jobs(&jobs[a], &jobs[b], self.sort, self.descending)
-        });
+                let status = job.status();
+                self.counts[status as usize] += 1;
+                self.filter.states.is_empty() || self.filter.states.contains(&status)
+            });
         if reset {
             self.reveal = true;
             self.cancellation = None;
@@ -161,11 +179,38 @@ impl Queue {
         }
     }
 
-    pub(crate) fn selected_index(&self) -> Option<usize> {
-        let selected = self.selected.as_ref()?;
-        self.visible
+    pub(crate) fn select(&mut self, id: String) {
+        self.selected = Some(id);
+        self.cursor.set(None);
+    }
+
+    // Cache both kinds of miss. A job hidden by a filter can remain open,
+    // and a job that has left recent history may have neither position.
+    fn location(&self) -> Location {
+        let Some(id) = self.selected.as_ref() else {
+            return Location::default();
+        };
+        if let Some(position) = self.cursor.get() {
+            return position;
+        }
+        let visible = self
+            .visible
             .iter()
-            .position(|&i| &self.data.jobs[i].id == selected)
+            .position(|&i| self.data.jobs[i].id == *id);
+        let record = visible
+            .map(|at| self.visible[at])
+            .or_else(|| self.data.jobs.iter().position(|j| &j.id == id));
+        let position = Location { visible, record };
+        self.cursor.set(Some(position));
+        position
+    }
+
+    pub(crate) fn selected_index(&self) -> Option<usize> {
+        self.location().visible
+    }
+
+    pub(crate) fn selected_job(&self) -> Option<&JobRecord> {
+        self.location().record.map(|index| &self.data.jobs[index])
     }
     pub(crate) fn navigate(&mut self, down: bool) -> bool {
         if self.visible.is_empty() {
@@ -182,6 +227,10 @@ impl Queue {
             return false;
         }
         self.selected = Some(id.clone());
+        self.cursor.set(Some(Location {
+            visible: Some(i),
+            record: Some(self.visible[i]),
+        }));
         self.cancellation = None;
         self.reveal = true;
         true
@@ -229,7 +278,7 @@ impl Queue {
             let msg = format!("Offline · Reconnecting…   {reason}");
             let clip = area(16., y, w - 120., 36.);
             fit(ui, clip, &msg, medium(12.), p.ink(Status::Reclaimed), false);
-            ui.interact(clip, Id::new("offline"), Sense::hover())
+            ui.interact(clip, Id::unique("offline"), Sense::hover())
                 .on_hover_text(reason);
             if control(
                 ui,
@@ -250,7 +299,7 @@ impl Queue {
             self.reindex(true)
         }
         let height = ui.ctx().animate_bool_with_time_and_easing(
-            Id::new("gpu-height"),
+            Id::unique("gpu-height"),
             s.gpu_strip,
             if s.reduced_motion || self.instant {
                 0.
@@ -299,7 +348,7 @@ impl Queue {
             && ui
                 .interact(
                     area(0., 0., x + 260., COMMAND_HEIGHT),
-                    Id::new("title-drag"),
+                    Id::unique("title-drag"),
                     Sense::drag(),
                 )
                 .drag_started()
@@ -340,7 +389,7 @@ impl Queue {
         );
         ui.interact(
             area(x + 122., 9., 132., 34.),
-            Id::new("backend"),
+            Id::unique("backend"),
             Sense::hover(),
         )
         .on_hover_text(hint);
@@ -415,7 +464,7 @@ impl Queue {
 
     fn capacity(&self, ui: &mut Ui, p: Palette, s: &mut Settings, r: Rect) {
         let hit = ui
-            .interact(r, Id::new("show-cards"), Sense::click())
+            .interact(r, Id::unique("show-cards"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
             s.gpu_strip = !s.gpu_strip;
@@ -426,11 +475,8 @@ impl Queue {
         }
         let cards = &self.data.gpus;
         let n = cards.len();
-        let held = cards
-            .iter()
-            .filter(|c| c.owner_job.is_some() || c.guest_job.is_some())
-            .count();
-        let guests = cards.iter().filter(|c| c.guest_job.is_some()).count();
+        let held = self.held_cards;
+        let guests = self.borrowed_cards;
         let x = r.left();
         let y = r.center().y;
         paint.text(
@@ -489,7 +535,7 @@ impl Queue {
                             load
                         } else {
                             ui.ctx().animate_value_with_time(
-                                Id::new(("util", &c.node, c.index, status)),
+                                Id::unique(("util", &c.node, c.index, status)),
                                 load,
                                 0.20,
                             )
@@ -560,12 +606,7 @@ impl Queue {
             p.secondary,
         );
         hit.widget_info(|| {
-            WidgetInfo::selected(
-                WidgetType::Checkbox,
-                true,
-                s.gpu_strip,
-                "GPU owners and guests",
-            )
+            WidgetInfo::selected(Role::CheckBox, true, s.gpu_strip, "GPU owners and guests")
         });
         hit.on_hover_text(self.data.gpu_error.clone().or(detail).unwrap_or_else(||format!("{held} of {n} GPUs allocated, {guests} shared with guests.\nShow owners and guests   G")));
     }
@@ -575,7 +616,7 @@ impl Queue {
         let search_w = search.width();
         let top = search.top() - 1.;
         let cy = search.center().y;
-        let id = Id::new(SEARCH);
+        let id = Id::unique(SEARCH);
         if self.focus {
             ui.memory_mut(|m| m.request_focus(id));
             self.focus = false;
@@ -603,9 +644,9 @@ impl Queue {
             field,
             TextEdit::singleline(&mut self.filter.search)
                 .id(id)
-                .frame(false)
+                .frame(Frame::NONE)
                 .margin(egui::Margin::ZERO)
-                .vertical_align(Align::Center)
+                .align(Align2::LEFT_CENTER)
                 .font(regular(12.5))
                 .hint_text(if search_w >= 254. {
                     "Search jobs, users or nodes…"
@@ -646,7 +687,7 @@ impl Queue {
             );
         }
         if ui
-            .interact(search, Id::new("search-background"), Sense::hover())
+            .interact(search, Id::unique("search-background"), Sense::hover())
             .contains_pointer()
             && ui.input(|i| i.pointer.primary_clicked())
             && !field.contains(ui.input(|i| i.pointer.hover_pos().unwrap_or_default()))
@@ -743,11 +784,9 @@ impl Queue {
             let cy = r.center().y;
             let tab = area(x, cy - 14., w, 28.);
             let hit = ui
-                .interact(tab, Id::new(("scope", name)), Sense::click())
+                .interact(tab, Id::unique(("scope", name)), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
-            hit.widget_info(|| {
-                WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
-            });
+            hit.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
             if selected || hit.hovered() || hit.has_focus() {
                 paint.rect_filled(tab, 5., if selected { p.selected } else { p.hover });
             }
@@ -867,7 +906,7 @@ impl Queue {
                     let on = self.filter.states.contains(&status);
                     let (row, hit) = ui.allocate_exact_size(vec2(216., 30.), Sense::click());
                     hit.widget_info(|| {
-                        WidgetInfo::selected(WidgetType::Checkbox, true, on, status.label())
+                        WidgetInfo::selected(Role::CheckBox, true, on, status.label())
                     });
                     let paint = ui.painter();
                     if hit.hovered() || hit.has_focus() || on {
@@ -910,7 +949,7 @@ impl Queue {
             let part = self.filter.partition.as_deref().unwrap_or("All partitions");
             let r = area(partition_x, top, 148., 30.);
             let b = ui
-                .interact(r, Id::new("partition-list"), Sense::click())
+                .interact(r, Id::unique("partition-list"), Sense::click())
                 .on_hover_cursor(CursorIcon::PointingHand);
             if b.hovered() || b.has_focus() {
                 painter.rect_filled(r, 5., p.hover);
@@ -940,7 +979,12 @@ impl Queue {
         let cy = y + 16.;
         paint.rect_filled(area(0., y, w, 32.), 0., p.bar);
         paint.hline(0.0..=w, y + 0.5, (1., p.border_subtle));
-        let age = self.data.synced.map(|t| t.elapsed().as_secs());
+        let age = self.data.synced.map(|t| {
+            let elapsed = t.elapsed();
+            let next = std::time::Duration::from_secs((elapsed.as_secs() + 1).max(2));
+            ui.ctx().request_repaint_after(next - elapsed);
+            elapsed.as_secs()
+        });
         let text = match age {
             Some(t) if t > 1 => format!("Synced {t}s ago"),
             Some(_) => "Synced".into(),
@@ -1005,7 +1049,7 @@ impl Queue {
         }
         let bounds = area(x + 12., y, available - 10., 32.);
         if fit(ui, bounds, &info, regular(12.), p.secondary, false) {
-            ui.interact(bounds, Id::new("summary"), Sense::hover())
+            ui.interact(bounds, Id::unique("summary"), Sense::hover())
                 .on_hover_text(info);
         }
         action
@@ -1134,7 +1178,7 @@ fn view_popup(ui: &Ui, p: Palette, s: &mut Settings, response: &Response) {
                     ] {
                         let (r, hit) = ui.allocate_exact_size(vec2(316., 27.), Sense::click());
                         hit.widget_info(|| {
-                            WidgetInfo::selected(WidgetType::Checkbox, true, *state, label)
+                            WidgetInfo::selected(Role::CheckBox, true, *state, label)
                         });
                         if hit.hovered() || hit.has_focus() {
                             ui.painter().rect_filled(r, 4., p.hover);

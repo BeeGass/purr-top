@@ -71,15 +71,13 @@ pub(crate) fn show(
     for (i, (dest, name, icon)) in SECTIONS.into_iter().enumerate() {
         let r = area(14., top + 102. + i as f32 * 42., width - 28., 38.);
         let choice = ui
-            .interact(r, Id::new(("settings-nav", dest)), Sense::click())
+            .interact(r, Id::unique(("settings-nav", dest)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if choice.clicked() {
             *section = dest
         }
         let selected = dest == *section;
-        choice.widget_info(|| {
-            WidgetInfo::selected(WidgetType::SelectableLabel, true, selected, name)
-        });
+        choice.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, name));
         if selected {
             title = name;
         }
@@ -252,8 +250,12 @@ fn describe(ui: &Ui, p: Palette, r: Rect, title: &str, hint: &str, space: f32) {
         );
         let sub = region.translate(vec2(0., 11.));
         if fit(ui, sub, hint, regular(12.5), p.secondary, false) {
-            ui.interact(region, ui.id().with(("detail", title)), Sense::hover())
-                .on_hover_text(hint);
+            ui.interact(
+                region,
+                ui.scope_id().with(("detail", title)),
+                Sense::hover(),
+            )
+            .on_hover_text(hint);
         }
     }
 }
@@ -261,9 +263,9 @@ fn describe(ui: &Ui, p: Palette, r: Rect, title: &str, hint: &str, space: f32) {
 fn toggle(ui: &mut Ui, p: Palette, label: &str, hint: &str, setting: &mut bool) {
     let r = row(ui, if hint.is_empty() { 44. } else { 68. });
     let hit = ui
-        .interact(r, ui.id().with(label), Sense::click())
+        .interact(r, ui.scope_id().with(label), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
-    hit.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, true, *setting, label));
+    hit.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, *setting, label));
     if hit.clicked() {
         *setting = !*setting;
     }
@@ -342,7 +344,7 @@ fn appearance(ui: &mut Ui, p: Palette, s: &mut Settings) {
             140.,
         );
         let hit = ui
-            .interact(tile, ui.id().with(label), Sense::click())
+            .interact(tile, ui.scope_id().with(label), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if hit.clicked() {
             s.follow_system = i == 2;
@@ -355,7 +357,7 @@ fn appearance(ui: &mut Ui, p: Palette, s: &mut Settings) {
         } else {
             s.light as usize == i
         };
-        hit.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, label));
+        hit.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, label));
         let image = area(tile.left(), tile.top(), w, 106.);
         let dark = Palette::with_accent(false, s.accent);
         let paper = Palette::with_accent(true, s.accent);
@@ -443,13 +445,13 @@ fn appearance(ui: &mut Ui, p: Palette, s: &mut Settings) {
         let hit = ui
             .interact(
                 Rect::from_center_size(center, vec2(34., 34.)),
-                ui.id().with(name),
+                ui.scope_id().with(name),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let swatch = Palette::with_accent(p.light, accent);
         let selected = s.accent == accent;
-        hit.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, selected, name));
+        hit.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, name));
         ui.painter().circle_filled(center, 11., swatch.accent);
         if selected || hit.has_focus() || hit.hovered() {
             ui.painter().circle_stroke(
@@ -589,9 +591,7 @@ pub(super) fn columns(ui: &mut Ui, p: Palette, s: &mut Settings, per_row: usize)
                     vec2(w, if per_row == 2 { 26. } else { 34. }),
                     Sense::click(),
                 );
-                resp.widget_info(|| {
-                    WidgetInfo::selected(WidgetType::Checkbox, true, on, c.label())
-                });
+                resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, c.label()));
                 let paint = ui.painter();
                 if resp.hovered() || resp.has_focus() {
                     paint.rect_filled(r, 4., p.hover);
@@ -823,7 +823,7 @@ fn submission(
         let on = s.default_template.as_ref() == key;
         let label = key.map(String::as_str).unwrap_or("Blank job");
         let (r, hit) = ui.allocate_exact_size(vec2(ui.available_width(), 68.), Sense::click());
-        hit.widget_info(|| WidgetInfo::selected(WidgetType::RadioButton, true, on, label));
+        hit.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, label));
         let paint = ui.painter();
         if hit.hovered() || hit.has_focus() {
             paint.rect_filled(r, 6., p.hover);

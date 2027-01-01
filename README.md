@@ -63,6 +63,13 @@ The widget defaults to the local CLI, or HTTP if `PURR_ADDR` is set.
 The desktop defaults to the demo when no backend is configured.
 The separate `purr top` terminal command is unchanged.
 
+## Performance and verification
+
+The desktop keeps a sorted row index across compatible refreshes. The widget
+selects five rows in one pass. See the [measurements](docs/performance.md),
+[Lean proofs](proof/lean/README.md) and [TLA+ inspector model](proof/tla/README.md)
+for the assumptions, executable checks and limits of those results.
+
 [Desktop guide and shortcuts](docs/desktop.md) · [Design](DESIGN.md) ·
 [API and verification](docs/API_AND_VERIFICATION.md) ·
 [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md)

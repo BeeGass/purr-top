@@ -300,6 +300,100 @@ fn batch_separates_options_environment_and_literal_argv() -> Result<()> {
 
 #[cfg(unix)]
 #[tokio::test]
+async fn cli_inspector_and_clone_read_only_the_needed_data() -> Result<()> {
+    use std::{fs, os::unix::fs::PermissionsExt};
+
+    let directory = tempfile::tempdir()?;
+    let binary = directory.path().join("fake purr");
+    fs::write(
+        &binary,
+        r#"#!/bin/sh
+set -eu
+printf '%s\n' "$*" >> "$0.commands"
+case "$*" in
+  'status 11') echo '{"jobs":[{"job_id":11,"job_state":["RUNNING"],"submit_time":100,"command":"controller words"}]}' ;;
+  'status 12') echo '{"jobs":[{"job_id":12,"job_state":["TIMEOUT"],"submit_time":200,"command":"new job"}]}' ;;
+  'why 11'|'why 12') printf 'Explanation.\n  - reduce time\n' ;;
+  'logs -f 11') printf 'first\nsecond\n' ;;
+  'events -j 11') echo '{"position":5,"time":100,"event":"started","job_id":11}' ;;
+  'events -j 12') echo '{"position":8,"time":240,"event":"finished","job_id":12,"job_state":"TIMEOUT","reason":"InactiveLimit"}' ;;
+  *) exit 3 ;;
+esac
+"#,
+    )?;
+    fs::set_permissions(&binary, fs::Permissions::from_mode(0o700))?;
+    let take_calls = || -> Result<Vec<String>> {
+        let log = binary.with_extension("commands");
+        let text = fs::read_to_string(&log)?;
+        fs::write(log, "")?;
+        let mut calls: Vec<_> = text.lines().map(str::to_owned).collect();
+        calls.sort_unstable();
+        Ok(calls)
+    };
+    let cli = CliPurrClient::new(&binary);
+    cli.invocations.lock().await.extend([
+        Invocation {
+            id: "11".into(),
+            submitted_at: 100,
+            command: "process 'two words'".into(),
+            env: [("MODE".into(), "two words".into())].into(),
+        },
+        Invocation {
+            id: "12".into(),
+            submitted_at: 199,
+            command: "stale invocation".into(),
+            env: [("OLD".into(), "old value".into())].into(),
+        },
+    ]);
+
+    let draft = cli.get_spec("11").await?;
+    assert_eq!(draft.command, "process 'two words'");
+    assert_eq!(draft.env["MODE"], "two words");
+    assert_eq!(take_calls()?, ["status 11"]);
+
+    for (scope, expected_calls) in [
+        (DetailScope::Overview, ["status 11", "why 11"]),
+        (DetailScope::Timeline, ["events -j 11", "status 11"]),
+        (DetailScope::Logs, ["logs -f 11", "status 11"]),
+    ] {
+        let detail = cli.get_section("11", scope).await?;
+        assert_eq!(detail.spec, draft);
+        assert_eq!(detail.why_summary.is_some(), scope == DetailScope::Overview);
+        assert_eq!(
+            detail.why_suggestions.len(),
+            usize::from(scope == DetailScope::Overview)
+        );
+        assert_eq!(
+            detail.events.len(),
+            usize::from(scope == DetailScope::Timeline)
+        );
+        assert_eq!(
+            detail.log_tail.len(),
+            2 * usize::from(scope == DetailScope::Logs)
+        );
+        assert_eq!(take_calls()?, expected_calls);
+    }
+
+    let idle_timeout = cli.get_section("12", DetailScope::Overview).await?;
+    assert_eq!(idle_timeout.record.state, JobState::Reclaimed);
+    assert!(idle_timeout.events.is_empty());
+    assert_eq!(idle_timeout.spec.command, "new job");
+    assert!(idle_timeout.spec.env.is_empty());
+    assert_eq!(take_calls()?, ["events -j 12", "status 12", "why 12"]);
+
+    let full = CliPurrClient::new(&binary).get_job("11").await?;
+    assert_eq!(full.why_suggestions, ["reduce time"]);
+    assert_eq!(full.events.len(), 1);
+    assert_eq!(full.log_tail, ["first", "second"]);
+    assert_eq!(
+        take_calls()?,
+        ["events -j 11", "logs -f 11", "status 11", "why 11"]
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[tokio::test]
 async fn cli_processes_read_jobs_logs_and_only_undo_the_confirmed_id() -> Result<()> {
     use futures_util::StreamExt;
     use std::{fs, os::unix::fs::PermissionsExt};

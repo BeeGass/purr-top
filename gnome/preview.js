@@ -175,20 +175,36 @@ class JobRow {
     }
 
     update(job, palette, enabled) {
+        const previous = this.job;
+        const themeChanged = this.palette !== palette;
         this.button.visible = !!job;
-        if (!job)
+        if (!job) {
+            this.job = null;
             return;
+        }
         this.job = job;
         this.palette = palette;
-        this.button.reactive = enabled;
-        this.button.track_hover = enabled;
-        this.mark.queue_repaint();
-        this.name.text = job.name || 'Untitled job';
-        this.id.text = '#' + job.id;
-        const elapsed = job.status === 'Pending' ? '—' : clock(job.elapsed);
-        this.time.text = elapsed + ' / ' + (job.limit ? clock(job.limit) : '—');
-        this.button.accessible_name = [this.name.text, this.id.text, job.status, this.time.text].join(', ');
-        this.meter.queue_repaint();
+        if (this.enabled !== enabled) {
+            this.enabled = enabled;
+            this.button.reactive = enabled;
+            this.button.track_hover = enabled;
+        }
+        const statusChanged = job.status !== previous?.status;
+        const timingChanged = job.elapsed !== previous?.elapsed || job.limit !== previous?.limit;
+        if (themeChanged || statusChanged)
+            this.mark.queue_repaint();
+        if (themeChanged || timingChanged)
+            this.meter.queue_repaint();
+        // The exact ratio can change many times before the displayed minute.
+        if (!previous || statusChanged || job.name !== previous.name || job.id !== previous.id ||
+            Math.floor(job.elapsed / 60) !== Math.floor(previous.elapsed / 60) ||
+            job.limit !== previous.limit) {
+            this.name.text = job.name || 'Untitled job';
+            this.id.text = '#' + job.id;
+            const elapsed = job.status === 'Pending' ? '—' : clock(job.elapsed);
+            this.time.text = elapsed + ' / ' + (job.limit ? clock(job.limit) : '—');
+            this.button.accessible_name = [this.name.text, this.id.text, job.status, this.time.text].join(', ');
+        }
     }
 }
 
@@ -240,23 +256,35 @@ export class Preview {
 
     update(frame) {
         const light = frame.light ?? (this._interface.get_string('color-scheme') !== 'prefer-dark');
+        const previous = this.data;
+        const themeChanged = this.palette !== (light ? paper : graphite);
         this.palette = light ? paper : graphite;
-        this.actor.style_class = 'purr-preview' + (light ? ' purr-paper' : '');
+        if (themeChanged)
+            this.actor.style_class = 'purr-preview' + (light ? ' purr-paper' : '');
         const accent = frame.accent?.[Number(light)];
-        if (accent && /^#[a-f0-9]{6}$/i.test(accent))
+        if (accent && accent !== this.accent && /^#[a-f0-9]{6}$/i.test(accent)) {
+            this.accent = accent;
             this.open.style = 'color: ' + accent + ';';
+        }
         const data = this.data = frame.summary;
-        this.connection.text = frame.offline ? ['Offline', frame.backend].filter(Boolean).join(' · ') : frame.backend;
-        this.connection.style_class = frame.offline ? 'purr-source purr-offline' : 'purr-source';
+        if (this.backend !== frame.backend || this.offline !== frame.offline) {
+            this.backend = frame.backend;
+            this.offline = frame.offline;
+            this.connection.text = frame.offline ? ['Offline', frame.backend].filter(Boolean).join(' · ') : frame.backend;
+            this.connection.style_class = frame.offline ? 'purr-source purr-offline' : 'purr-source';
+        }
         this.cards.visible = !!data?.cards.length;
-        this.cards.queue_repaint();
+        if (data?.cards.length && (themeChanged || data.cards.length !== previous?.cards.length ||
+            data.cards.some((c, i) => c.owner !== previous.cards[i].owner || c.guest !== previous.cards[i].guest)))
+            this.cards.queue_repaint();
         this.gpu.text = data ? 'GPU  ' + (data.total_gpus === null ? '—' :
             data.allocated_gpus + '/' + data.total_gpus) : '';
         this.stats.visible = !!data;
         const totals = [data?.running, data?.pending, data?.guests];
         this.counts.forEach(({symbol, value}, i) => {
             value.text = String(totals[i] ?? '');
-            symbol.queue_repaint();
+            if (themeChanged)
+                symbol.queue_repaint();
         });
         this.message.visible = !data?.jobs.length;
         this.message.text = data ? 'No jobs running or waiting' :

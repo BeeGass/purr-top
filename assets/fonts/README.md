@@ -10,5 +10,5 @@ See [Inter](https://github.com/rsms/inter) and
 The [Apache 2.0 text](Apache-2.0.txt) accompanies the corresponding
 source-package notices. [Fallback notices](FALLBACK-NOTICES.txt) cover Hack,
 Noto Emoji, Ubuntu Light and the icon font supplied by
-`epaint_default_fonts` 0.33.3. Retain these notices when distributing
+`epaint_default_fonts` 0.38.1, including its bundled icon subset. Retain these notices when distributing
 desktop binaries.

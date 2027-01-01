@@ -41,7 +41,7 @@ pub(crate) struct App {
     templates: Templates,
     saving: Option<Templates>,
     drawer: Drawer,
-    detail: Option<Box<JobDetail>>,
+    detail: Option<std::sync::Arc<JobDetail>>,
     detail_error: Option<String>,
     modal: Option<SubmitForm>,
     pub(crate) inspect_on_arrival: Option<String>,
@@ -107,6 +107,15 @@ impl App {
 
     fn poll(&mut self) {
         self.toasts.retain(|t| t.expires > Instant::now());
+        if let Some(receipt) = self.backend.inspect.receive() {
+            match receipt {
+                Ok(detail) => {
+                    self.detail = Some(detail);
+                    self.detail_error = None;
+                }
+                Err(error) => self.detail_error = Some(error),
+            }
+        }
         if self.backend.feed.has_changed().unwrap_or(false) {
             let feed = self.backend.feed.borrow_and_update().clone();
             if !std::sync::Arc::ptr_eq(&feed.snapshot, &self.queue.data) {
@@ -119,43 +128,29 @@ impl App {
                 #[cfg(target_os = "linux")]
                 Update::Inspect(id) => self.inspect_on_arrival = Some(id),
                 Update::Reclaimed(id, at) => self.queue.note_reclaim(id, at),
-                Update::Detail(id, result) if self.queue.selected.as_ref() == Some(&id) => {
-                    match result {
-                        Ok(d) => {
-                            self.detail = Some(d);
-                            self.detail_error = None;
-                        }
-                        Err(e) => self.detail_error = Some(format!("{e:#}")),
-                    }
-                }
-                Update::Detail(..) => {}
                 Update::Action(result) => {
                     self.queue.busy = false;
                     match result {
                         Ok(Outcome::Cancelled(id)) => {
                             self.toast(format!("Cancelled #{id}"), true, false)
                         }
-                        Ok(Outcome::Submitted(job)) => {
+                        Ok(Outcome::Submitted { id, name }) => {
                             self.modal = None;
-                            self.info(format!("Submitted {}  #{}", job.name, job.id));
+                            self.info(format!("Submitted {name}  #{id}"));
                             self.queue.drawer_open = false;
-                            self.backend.inspect.send_replace(None);
-                            self.detail = None;
-                            self.detail_error = None;
-                            self.queue.selected = Some(job.id);
+                            self.clear_detail();
+                            self.queue.select(id);
                             self.queue.reveal = true;
                         }
-                        Ok(Outcome::Reran(job)) => {
-                            self.info(format!("Rerun submitted  #{}", job.id))
-                        }
+                        Ok(Outcome::Reran(id)) => self.info(format!("Rerun submitted  #{id}")),
                         Ok(Outcome::Restored(restored)) => {
                             self.toasts.retain(|t| !t.undo);
                             match restored {
-                                Some(job) => self.info(format!("Restored #{}", job.id)),
+                                Some(id) => self.info(format!("Restored #{id}")),
                                 None => self.info("No cancellation to undo".into()),
                             }
                         }
-                        Ok(Outcome::Draft(spec)) => self.modal = Some(SubmitForm::new(spec)),
+                        Ok(Outcome::Draft(spec)) => self.modal = Some(SubmitForm::new(*spec)),
                         Err(e) => self.error(format!("{e:#}")),
                     }
                 }
@@ -199,16 +194,28 @@ impl App {
         }
     }
 
+    fn clear_detail(&mut self) {
+        self.detail = None;
+        self.detail_error = None;
+    }
+
+    fn navigate(&mut self, down: bool) {
+        if self.queue.navigate(down) && self.queue.drawer_open {
+            self.clear_detail();
+        }
+    }
+
     fn inspect(&mut self, id: String) {
-        if !self.queue.drawer_open || self.queue.selected.as_ref() != Some(&id) {
-            self.detail = None;
-            self.detail_error = None;
+        if self.queue.drawer_open && self.queue.selected.as_ref() == Some(&id) {
+            // A deliberate retry gets a fresh ticket at the end of the frame.
+            self.backend.inspect.select(None, self.drawer.section());
+        } else {
+            self.clear_detail();
         }
         self.queue.drawer_open = true;
-        self.queue.selected = Some(id.clone());
+        self.queue.select(id);
         self.queue.reveal = self.queue.selected_index().is_some();
         self.queue.dismiss_cancellation();
-        self.backend.inspect.send_replace(Some(id));
     }
 
     fn act(&mut self, ctx: &Context, action: Action) {
@@ -217,7 +224,6 @@ impl App {
             Action::Close => {
                 self.queue.drawer_open = false;
                 self.queue.dismiss_cancellation();
-                self.backend.inspect.send_replace(None);
             }
             Action::New if self.queue.mode == Mode::Http => {
                 self.info("HTTP is read-only. Use --backend cli to submit jobs.".into())
@@ -289,16 +295,16 @@ impl App {
                 }
             } else if !self.queue.dismiss_cancellation() {
                 if ctx.memory(|m| {
-                    m.has_focus(Id::new(SEARCH)) || m.had_focus_last_frame(Id::new(SEARCH))
+                    m.has_focus(Id::unique(SEARCH)) || m.had_focus_last_frame(Id::unique(SEARCH))
                 }) {
-                    ctx.memory_mut(|m| m.surrender_focus(Id::new(SEARCH)));
+                    ctx.memory_mut(|m| m.surrender_focus(Id::unique(SEARCH)));
                 } else {
                     self.act(ctx, Action::Close)
                 }
             }
             return;
         }
-        if self.modal.is_some() || self.page.is_some() || ctx.wants_keyboard_input() {
+        if self.modal.is_some() || self.page.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         if key(Key::Slash) {
@@ -322,13 +328,13 @@ impl App {
             self.act(ctx, Action::Undo)
         } else if key(Key::Period) {
             if self.queue.selected_index().is_none() {
-                self.queue.navigate(true);
+                self.navigate(true);
             }
             if let Some(id) = &self.queue.selected
                 && self.queue.selected_index().is_some()
             {
                 self.queue.reveal = true;
-                let menu = Id::new(("row-menu", id));
+                let menu = Id::unique(("row-menu", id));
                 ctx.data_mut(|d| d.insert_temp(menu.with("focused-action"), 0usize));
                 Popup::open_id(ctx, menu);
             }
@@ -343,14 +349,8 @@ impl App {
             }
         } else {
             let down = key(Key::J) || key(Key::ArrowDown);
-            if (down || key(Key::K) || key(Key::ArrowUp))
-                && self.queue.navigate(down)
-                && self.queue.drawer_open
-                && let Some(id) = self.queue.selected.clone()
-            {
-                self.detail = None;
-                self.detail_error = None;
-                self.backend.inspect.send_replace(Some(id));
+            if down || key(Key::K) || key(Key::ArrowUp) {
+                self.navigate(down);
             }
         }
     }
@@ -389,7 +389,7 @@ impl App {
             return;
         }
         let mut undo = false;
-        Area::new(Id::new("toasts"))
+        Area::new(Id::unique("toasts"))
             .anchor(Align2::RIGHT_BOTTOM, vec2(-20., -52.))
             .order(Order::Tooltip)
             .fade_in(false)
@@ -432,19 +432,21 @@ impl App {
         }
     }
 
-    fn render(&mut self, ctx: &Context) {
+    fn render(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         self.poll();
         let before = self.settings.clone();
         self.keyboard(ctx);
         let p = Palette::current(ctx, &self.settings);
         if self.applied != (p.light, self.settings.accent) {
             p.apply(ctx);
+            root.set_style(ctx.global_style());
             self.applied = (p.light, self.settings.accent);
         }
+        let panel = CentralPanel::default().frame(Frame::NONE.fill(p.canvas));
         if let Some(section) = self.page.as_mut() {
-            let action = CentralPanel::default()
-                .frame(Frame::NONE.fill(p.canvas))
-                .show(ctx, |ui| {
+            let action = panel
+                .show(root, |ui| {
                     ui::settings::show(
                         ui,
                         p,
@@ -459,29 +461,34 @@ impl App {
                 self.act(ctx, a)
             }
         } else {
-            self.jobs(ctx, p);
+            self.jobs(root, p, panel);
         }
+        // A frozen log tail and an obscured inspector need no scheduler I/O.
+        let active = self.queue.drawer_open
+            && self.page.is_none()
+            && self.modal.is_none()
+            && !(self.drawer.paused() && self.detail.is_some());
+        self.backend.inspect.select(
+            self.queue.selected.as_deref().filter(|_| active),
+            self.drawer.section(),
+        );
         if before != self.settings {
             self.backend.preferences(&self.settings);
             ctx.request_repaint();
         }
         self.notifications(ctx, p);
-        ctx.request_repaint_after(Duration::from_secs(1));
     }
 
-    fn jobs(&mut self, ctx: &Context, p: Palette) {
-        let main = CentralPanel::default()
-            .frame(Frame::NONE.fill(p.canvas))
-            .show(ctx, |ui| self.queue.show(ui, p, &mut self.settings))
+    fn jobs(&mut self, root: &mut egui::Ui, p: Palette, panel: CentralPanel) {
+        let ctx = &root.ctx().clone();
+        let main = panel
+            .show(root, |ui| self.queue.show(ui, p, &mut self.settings))
             .inner;
         if let Some(action) = main {
             self.act(ctx, action)
         }
-        let job = self
-            .queue
-            .selected
-            .as_ref()
-            .and_then(|id| self.queue.data.jobs.iter().find(|j| &j.id == id));
+        let job = self.queue.selected_job();
+        let previous_section = self.drawer.section();
         if let Some(action) = self.drawer.show(
             ctx,
             p,
@@ -502,13 +509,16 @@ impl App {
         ) {
             self.act(ctx, action)
         }
+        if self.drawer.section() != previous_section {
+            self.clear_detail();
+        }
         self.form(ctx, p);
     }
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        ctx.input(|input| {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        root.ctx().input(|input| {
             let viewport = input.viewport();
             if let Some(max) = viewport.maximized {
                 self.settings.maximized = max;
@@ -525,7 +535,7 @@ impl eframe::App for App {
                 }
             }
         });
-        self.render(ctx);
+        self.render(root);
     }
 
     fn on_exit(&mut self) {

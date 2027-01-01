@@ -69,6 +69,17 @@ pub struct Feed {
     pub offline: Option<String>,
 }
 
+/// Advance the shared retry floor. A successful read restores the requested interval.
+#[must_use]
+pub fn next_delay(interval: Duration, offline: bool, consecutive_failures: &mut u32) -> Duration {
+    if !offline {
+        *consecutive_failures = 0;
+        return interval;
+    }
+    *consecutive_failures = consecutive_failures.saturating_add(1).min(4);
+    interval.max(Duration::from_secs(1 << *consecutive_failures))
+}
+
 /// Read and combine scheduler data while caching CPU capacity.
 #[derive(Default)]
 pub struct Reader {
@@ -90,6 +101,17 @@ impl Reader {
         }
     }
 
+    /// Read and filter the queue without collecting resource telemetry.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the scheduler read fails or exceeds the deadline.
+    pub async fn read_queue(&self, client: &dyn PurrClient) -> Result<Vec<JobRecord>> {
+        timeout(READ_TIMEOUT, client.list_jobs(self.filter.clone()))
+            .await
+            .context("The purr queue did not respond")?
+    }
+
     /// Read the queue and join available CPU and GPU telemetry.
     ///
     /// # Errors
@@ -98,11 +120,7 @@ impl Reader {
     /// An unavailable auxiliary result leaves its own data absent.
     pub async fn read(&mut self, client: &dyn PurrClient) -> Result<Snapshot> {
         let capacity_due = self.checked.is_none_or(|t| t.elapsed().as_secs() >= 30);
-        let jobs = async {
-            timeout(READ_TIMEOUT, client.list_jobs(self.filter.clone()))
-                .await
-                .context("The purr queue did not respond")?
-        };
+        let jobs = self.read_queue(client);
         let telemetry = async {
             let (cards, total) = tokio::join!(timeout(AUX_TIMEOUT, client.list_gpus()), async {
                 if capacity_due {
