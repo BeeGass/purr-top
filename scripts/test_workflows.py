@@ -29,6 +29,8 @@ class WorkflowTests(unittest.TestCase):
                 ("ci.yml", "linux", "if", "github.event_name != 'push'", "default to full"),
                 ("release.yml", "publish", "if", "startsWith(github.ref, 'refs/tags/')", "tag push"),
                 ("release.yml", "archives", "strategy", {"matrix": {"include": []}}, "inventory"),
+                ("release.yml", "prepare", "needs", ["archives"], "package installs"),
+                ("release.yml", "archives", "permissions", {"packages": "write"}, "registry"),
             ]:
                 with self.subTest(job=job):
                     source = ROOT / ".github/workflows" / name

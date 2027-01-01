@@ -1,6 +1,7 @@
 # Desktop bar widget
 
-The app and read-only widget install independently. Run the command
+The app and read-only widget install independently. Choose the widget
+from the [prebuilt downloads](installation.md#prebuilt-downloads) or run the command
 for the component you want from this checkout. Both can share a Cargo
 installation directory. Only the app builds egui and wgpu.
 
@@ -19,8 +20,15 @@ linker tools. It works without a display or desktop graphics libraries.
 ![GNOME cat and compact queue, with the desktop app available](../.assets/widget.svg)
 ![The independent widget on a bottom bar in Warm Paper](../.assets/widget-paper.svg)
 
-After installing the widget, run `bash gnome/install.sh --enable` in this
-checkout. This installs the cat for your account, turns on GNOME's user
+The DEB, RPM and Arch widget packages install the extension system-wide
+and leave your desktop preferences unchanged. Sign out and back in, then
+enable **purr-top** in Extensions or run
+`gnome-extensions enable purr-top@beegass.github.io`. Packaged Waybar and
+Polybar examples live in `/usr/share/purr-top/examples/`.
+
+For a source build or extracted widget archive, run
+`bash gnome/install.sh --enable` after adding the widget to your `PATH`.
+This installs the cat for your account, turns on GNOME's user
 extensions switch and adds `purr-top@beegass.github.io` to the enabled list.
 Omit `--enable` to install files only. **Sign out and back in** for GNOME
 Shell to discover a new local extension. Use the Extensions app to turn

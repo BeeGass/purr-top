@@ -1,0 +1,111 @@
+name: purr-top
+arch: ${PURR_TOP_PACKAGE_ARCH}
+version: ${PURR_TOP_PACKAGE_VERSION}
+version_schema: semver
+release: "1"
+section: utils
+priority: optional
+maintainer: BeeGass <BeeGass@users.noreply.github.com>
+description: Desktop job and GPU monitor for the purr workload manager
+homepage: https://github.com/BeeGass/purr-top
+license: MIT
+umask: 0o022
+disable_globbing: true
+contents:
+  - src: purr-top/purr-top
+    dst: /usr/bin/purr-top
+    file_info:
+      mode: 0755
+  - src: purr-top/purr-top.desktop
+    dst: /usr/share/applications/purr-top.desktop
+  - src: purr-top/cat.svg
+    dst: /usr/share/icons/hicolor/scalable/apps/purr-top.svg
+  - src: purr-top/LICENSE
+    dst: /usr/share/doc/purr-top/copyright
+    packager: deb
+  - src: purr-top/LICENSE
+    dst: /usr/share/licenses/purr-top/LICENSE
+    packager: archlinux
+  - src: purr-top/LICENSE
+    dst: /usr/share/licenses/purr-top/LICENSE
+    packager: rpm
+    type: license
+  - src: purr-top/licenses/OFL.txt
+    dst: /usr/share/licenses/purr-top/OFL.txt
+    packager: deb
+  - src: purr-top/licenses/FALLBACK-NOTICES.txt
+    dst: /usr/share/licenses/purr-top/FALLBACK-NOTICES.txt
+    packager: deb
+  - src: purr-top/licenses/Apache-2.0.txt
+    dst: /usr/share/licenses/purr-top/Apache-2.0.txt
+    packager: deb
+  - src: purr-top/licenses/OFL.txt
+    dst: /usr/share/licenses/purr-top/OFL.txt
+    packager: archlinux
+  - src: purr-top/licenses/FALLBACK-NOTICES.txt
+    dst: /usr/share/licenses/purr-top/FALLBACK-NOTICES.txt
+    packager: archlinux
+  - src: purr-top/licenses/Apache-2.0.txt
+    dst: /usr/share/licenses/purr-top/Apache-2.0.txt
+    packager: archlinux
+  - src: purr-top/licenses/OFL.txt
+    dst: /usr/share/licenses/purr-top/OFL.txt
+    packager: rpm
+    type: license
+  - src: purr-top/licenses/FALLBACK-NOTICES.txt
+    dst: /usr/share/licenses/purr-top/FALLBACK-NOTICES.txt
+    packager: rpm
+    type: license
+  - src: purr-top/licenses/Apache-2.0.txt
+    dst: /usr/share/licenses/purr-top/Apache-2.0.txt
+    packager: rpm
+    type: license
+overrides:
+  deb:
+    depends:
+      - libc6 (>= ${PURR_TOP_PACKAGE_GLIBC})
+      - libgcc-s1
+      - libegl1
+      - libgl1
+      - libvulkan1
+      - libwayland-client0
+      - libwayland-cursor0
+      - libxkbcommon0
+      - libxkbcommon-x11-0
+      - libx11-6
+      - libx11-xcb1
+      - libxcb1
+      - libxcursor1
+      - libxi6
+      - libxrandr2
+  rpm:
+    depends:
+      - libc.so.6(GLIBC_${PURR_TOP_PACKAGE_GLIBC})(64bit)
+      - libgcc_s.so.1()(64bit)
+      - libEGL.so.1()(64bit)
+      - libGL.so.1()(64bit)
+      - libvulkan.so.1()(64bit)
+      - libwayland-client.so.0()(64bit)
+      - libwayland-cursor.so.0()(64bit)
+      - libxkbcommon.so.0()(64bit)
+      - libxkbcommon-x11.so.0()(64bit)
+      - libX11.so.6()(64bit)
+      - libX11-xcb.so.1()(64bit)
+      - libxcb.so.1()(64bit)
+      - libXcursor.so.1()(64bit)
+      - libXi.so.6()(64bit)
+      - libXrandr.so.2()(64bit)
+  archlinux:
+    depends:
+      - glibc>=${PURR_TOP_PACKAGE_GLIBC}
+      - libgcc_s.so
+      - libglvnd
+      - vulkan-icd-loader
+      - wayland
+      - libxkbcommon
+      - libxkbcommon-x11
+      - libx11
+      - libxcb
+      - libxcursor
+      - libxi
+      - libxrandr

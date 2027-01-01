@@ -24,5 +24,6 @@ The **dev-ancestry** and **no-harness** checks use the policy in the base commit
 ## Releases
 
 1. Update both package manifests and `Cargo.lock` together. Check the version with `python3 -B scripts/release.py version`.
-2. Run the **Release** workflow manually on the candidate revision. Inspect the `verified-payload` artifact for ten independent archives, `SHA256SUMS` and the release notes. A manual run never publishes, even when started on a tag.
-3. Promote the verified tree to `main`. A maintainer can then push a matching `vX.Y.Z` tag. Only this tag push can publish. It rebuilds the downloads, checks their contents, rechecks the staged checksums and notes, and attests the archives before creating the GitHub release.
+2. Update the changelog and [release notes template](packaging/release-notes.md). Run **Release** manually on the candidate revision. Inspect `verified-payload` for ten tar archives, two Windows ZIPs, twelve Linux packages, `SHA256SUMS` and the rendered notes. The rehearsal exercises clean installations and the native widget image on both Linux architectures. It cannot publish.
+3. Promote the verified tree to `main`. A maintainer can then push a signed, annotated `vX.Y.Z` tag. Only this tag push can publish. It rebuilds the downloads, checks their contents, rechecks staged checksums and notes, attests all downloads and publishes the multi-architecture widget to GHCR. Stable releases also move `latest`.
+4. Verify the public release assets and their attestations. Check the versioned image and `latest` with an anonymous pull. On first publication, check the package visibility separately from the repository visibility.

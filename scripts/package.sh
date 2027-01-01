@@ -31,6 +31,9 @@ for package in purr-top purr-top-widget; do
 
     archive="$output/$name.tar.gz"
     COPYFILE_DISABLE=1 tar -czf "$archive" -C "$scratch" "$name"
+    if [[ $extension == .exe ]]; then
+        "$python" -m zipfile -c "$output/$name.zip" "$stage"
+    fi
     tar -xzf "$archive" -C "$scratch/unpacked"
     unpacked="$scratch/unpacked/$name"
     binary="$unpacked/$package$extension"
@@ -44,6 +47,7 @@ for package in purr-top purr-top-widget; do
             continue
         fi
     fi
+    test "$("$binary" --version)" = "$package $version"
     if [[ $package == purr-top ]]; then
         "$binary" --help | grep -F 'purr-top [--backend'
     else
