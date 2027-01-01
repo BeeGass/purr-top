@@ -69,6 +69,9 @@ Replace `--backend cli` with `--backend mock` to try the demo.
 
 The bar outputs stream at the saved refresh interval. Use `--interval 5`
 to request five seconds or `--once` for a host that polls its own command.
+Text mode reads just the live queue. Consecutive failed reads use a minimum
+retry interval of 2, 4, 8 and then 16 seconds, retaining a longer configured
+interval. A successful update restores the usual cadence.
 The [JSON frame](../src/panel.rs) has `backend`, `offline`, `light`, `accent`
 and a nullable [summary](../src/panel/summary.rs). A disconnected stream can
 retain the last readings with `offline: true`. No widget output mutates jobs.

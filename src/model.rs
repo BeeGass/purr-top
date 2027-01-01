@@ -588,7 +588,13 @@ pub fn compare_jobs(
         Column::Started => a.started_at.cmp(&b.started_at),
     };
     let order = if descending { order.reverse() } else { order };
-    order.then_with(|| id_parts(&a.id).cmp(id_parts(&b.id)))
+    order.then_with(|| {
+        if a.id == b.id {
+            std::cmp::Ordering::Equal
+        } else {
+            id_parts(&a.id).cmp(id_parts(&b.id))
+        }
+    })
 }
 
 #[cfg(test)]

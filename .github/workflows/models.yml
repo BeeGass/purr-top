@@ -1,0 +1,51 @@
+name: Models
+
+on:
+  workflow_call:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 0"
+
+permissions:
+  contents: read
+
+jobs:
+  selection:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Install the pinned Lean toolchain manager
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 -o elan.tar.gz https://github.com/leanprover/elan/releases/download/v4.5.0/elan-x86_64-unknown-linux-gnu.tar.gz
+          echo "797beeb1244d07a6887942f85b32b5c03339c5a69adbb24ffa6ca747eb6bd5e4  elan.tar.gz" | sha256sum -c -
+          tar -xzf elan.tar.gz
+          ./elan-init -y --default-toolchain none
+          echo "$HOME/.elan/bin" >> "$GITHUB_PATH"
+      - name: Prove selector equivalence, audit axioms and replay in a fresh kernel
+        run: bash proof/lean/check.sh
+
+  inspector:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Check the model, reject stale replies and replay every edge in Rust
+        env:
+          TLA2TOOLS: ${{ runner.temp }}/tla2tools.jar
+          INSPECTOR_TRACE: ${{ runner.temp }}/inspector.ndjson
+        run: |
+          curl -fsSL --retry 3 -o "$TLA2TOOLS" https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar
+          echo "31fe0a81bb10c68f42b1a3fbfb9b3134122e866bfe6191869291b4d41a55191c  $TLA2TOOLS" | sha256sum -c -
+          bash proof/tla/check.sh
+          cargo test --locked --bin purr-top inspector::replay::replay_tlc_graph -- --exact --ignored --nocapture

@@ -3,6 +3,7 @@ use std::{env, io::ErrorKind, time::Duration};
 use anyhow::{Result, bail, ensure};
 use purr_top::{
     client::{Mode, PurrClient},
+    model::JobState,
     monitor::{Feed, Reader},
     panel::{Frame, frame},
     templates::{Settings, Store},
@@ -111,17 +112,17 @@ fn options(
     }))
 }
 
-fn status_text(mode: Mode, view: &Frame) -> String {
+fn status_text(mode: Mode, offline: bool, counts: Option<(usize, usize)>) -> String {
     let mut parts = Vec::with_capacity(3);
     if matches!(mode, Mode::Mock) {
         parts.push("Mock".to_owned());
     }
-    if view.offline {
+    if offline {
         parts.push("Offline".to_owned());
     }
-    if let Some(s) = &view.summary {
-        parts.push(format!("{} running · {} pending", s.running, s.pending));
-    } else if !view.offline {
+    if let Some((running, pending)) = counts {
+        parts.push(format!("{running} running · {pending} pending"));
+    } else if !offline {
         parts.push("Connecting".to_owned());
     }
     parts.join(" · ")
@@ -251,9 +252,16 @@ fn escape_markup(text: &str) -> String {
 }
 
 fn render(format: Format, mode: Mode, view: &Frame) -> Result<String> {
+    let text = || {
+        status_text(
+            mode,
+            view.offline,
+            view.summary.as_ref().map(|s| (s.running, s.pending)),
+        )
+    };
     Ok(match format {
         Format::Json => serde_json::to_string(view)?,
-        Format::Text => status_text(mode, view),
+        Format::Text => text(),
         Format::Tooltip => tooltip(view, false),
         Format::Waybar => {
             let class = if view.offline {
@@ -269,12 +277,38 @@ fn render(format: Format, mode: Mode, view: &Frame) -> Result<String> {
                 }
             };
             serde_json::to_string(&json!({
-                "text": escape_markup(&status_text(mode, view)),
+                "text": escape_markup(&text()),
                 "tooltip": tooltip(view, true),
                 "class": class,
             }))?
         }
     })
+}
+
+async fn read_counts(
+    reader: &Reader,
+    client: &dyn PurrClient,
+    counts: &mut Option<(usize, usize)>,
+) -> bool {
+    let Ok(jobs) = reader.read_queue(client).await else {
+        return true;
+    };
+    let (mut running, mut pending) = (0, 0);
+    for job in jobs {
+        running += usize::from(job.state == JobState::Running);
+        pending += usize::from(job.state == JobState::Pending);
+    }
+    *counts = Some((running, pending));
+    false
+}
+
+fn next_delay(interval: Duration, offline: bool, consecutive_failures: &mut u32) -> Duration {
+    if !offline {
+        *consecutive_failures = 0;
+        return interval;
+    }
+    *consecutive_failures = (*consecutive_failures + 1).min(4);
+    interval.max(Duration::from_secs(1 << *consecutive_failures))
 }
 
 fn stream(opts: Options, client: &dyn PurrClient, settings: &Settings) -> Result<()> {
@@ -288,11 +322,18 @@ fn stream(opts: Options, client: &dyn PurrClient, settings: &Settings) -> Result
         let mut feed = Feed::default();
         let mut reader = Reader::live();
         let mut stdout = tokio::io::stdout();
+        let mut counts = None;
+        let mut failures = 0;
         let run = async {
             loop {
-                feed.update(reader.read(client).await);
-                let view = frame(opts.mode, settings, &feed);
-                let mut output = render(opts.format, opts.mode, &view)?;
+                let (mut output, offline) = if opts.format == Format::Text {
+                    let offline = read_counts(&reader, client, &mut counts).await;
+                    (status_text(opts.mode, offline, counts), offline)
+                } else {
+                    feed.update(reader.read(client).await);
+                    let view = frame(opts.mode, settings, &feed);
+                    (render(opts.format, opts.mode, &view)?, view.offline)
+                };
                 output.push('\n');
                 if opts.format == Format::Tooltip && !opts.once {
                     output.push('\n');
@@ -305,7 +346,9 @@ fn stream(opts: Options, client: &dyn PurrClient, settings: &Settings) -> Result
                     Err(err) if err.kind() == ErrorKind::BrokenPipe => return Ok(()),
                     Err(err) => return Err(err.into()),
                     Ok(()) if opts.once => return Ok(()),
-                    Ok(()) => tokio::time::sleep(interval).await,
+                    Ok(()) => {
+                        tokio::time::sleep(next_delay(interval, offline, &mut failures)).await
+                    }
                 }
             }
         };
@@ -465,5 +508,19 @@ mod tests {
         assert_eq!(render(Format::Text, Mode::Cli, &view)?, "Offline");
         assert!(render(Format::Tooltip, Mode::Mock, &view)?.contains("Offline · No queue data"));
         Ok(())
+    }
+
+    #[test]
+    fn stream_backoff_is_bounded_and_recovery_restores_the_interval() {
+        let mut failures = 0;
+        let every_second = Duration::from_secs(1);
+        for expected in [2, 4, 8, 16, 16] {
+            let delay = next_delay(every_second, true, &mut failures);
+            assert_eq!(delay, Duration::from_secs(expected));
+        }
+        assert_eq!(next_delay(every_second, false, &mut failures), every_second);
+        let slower = Duration::from_secs(30);
+        assert_eq!(next_delay(slower, true, &mut failures), slower);
+        assert_eq!(failures, 1);
     }
 }

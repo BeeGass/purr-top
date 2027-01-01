@@ -67,6 +67,18 @@ impl Mode {
 /// Asynchronous feed of scheduler events and read failures.
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<JobEvent>> + Send>>;
 
+/// The supplementary data needed to paint one inspector tab.
+#[derive(Clone, Copy, Debug, Default, Hash, PartialEq, Eq)]
+pub enum DetailScope {
+    /// Placement and scheduling explanation.
+    #[default]
+    Overview,
+    /// Recent scheduler events for the job.
+    Timeline,
+    /// Recent job log lines.
+    Logs,
+}
+
 /// Scheduler operations consumed by the desktop app and bar widget.
 ///
 /// Clients may retain local state for a log follower, event cursor and the
@@ -86,6 +98,25 @@ pub trait PurrClient: Send + Sync {
     ///
     /// Returns an error for an invalid or unavailable job ID or failed request.
     async fn get_job(&self, job_id: &str) -> Result<JobDetail>;
+    /// Read the common job fields and supplementary data for one inspector tab.
+    ///
+    /// The default uses the full detail response. Adapters may omit fields
+    /// used exclusively by other tabs.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or unavailable job ID or failed request.
+    async fn get_section(&self, job_id: &str, _scope: DetailScope) -> Result<JobDetail> {
+        self.get_job(job_id).await
+    }
+    /// Read the job specification used to initialize an editable draft.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or unavailable job ID or failed request.
+    async fn get_spec(&self, job_id: &str) -> Result<JobSpec> {
+        self.get_job(job_id).await.map(|detail| detail.spec)
+    }
     /// Read placement and measured utilization for each reported GPU.
     ///
     /// # Errors

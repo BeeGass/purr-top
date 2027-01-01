@@ -16,9 +16,11 @@ use tokio::{
     time::{Instant as Timer, sleep, sleep_until, timeout},
 };
 
+use crate::inspector::{self, Inspector, Worker};
 pub(crate) use purr_top::monitor::Snapshot;
 
 type Client = Arc<dyn PurrClient>;
+type Detail = Result<Arc<JobDetail>, String>;
 const MIN_REFRESH: Duration = Duration::from_millis(250);
 const SAVE_QUIET_PERIOD: Duration = Duration::from_millis(160);
 
@@ -34,7 +36,6 @@ pub(crate) enum Update {
     Reclaimed(String, i64),
     #[cfg(target_os = "linux")]
     Inspect(String),
-    Detail(String, Result<Box<JobDetail>>),
     Action(Result<Outcome>),
     Saved(Result<()>),
     SettingsError(String),
@@ -42,17 +43,17 @@ pub(crate) enum Update {
 
 pub(crate) enum Outcome {
     Cancelled(String),
-    Restored(Option<JobRecord>),
-    Submitted(JobRecord),
-    Reran(JobRecord),
-    Draft(JobSpec),
+    Restored(Option<String>),
+    Submitted { id: String, name: String },
+    Reran(String),
+    Draft(Box<JobSpec>),
 }
 
 pub(crate) struct Backend {
     pub(crate) feed: watch::Receiver<Feed>,
     pub(crate) rx: mpsc::Receiver<Update>,
     pub(crate) commands: mpsc::Sender<Command>,
-    pub(crate) inspect: watch::Sender<Option<String>>,
+    pub(crate) inspect: Inspector<Detail>,
     pub(crate) refresh: Arc<Notify>,
     pub(crate) save: mpsc::Sender<Templates>,
     preferences: watch::Sender<Settings>,
@@ -101,7 +102,7 @@ impl Backend {
         let refresh = Arc::new(Notify::new());
         let news = Arc::new(Notify::new());
         let (commands, actions) = mpsc::channel(8);
-        let (inspect, selected) = watch::channel(None);
+        let (inspect, selected) = inspector::channel();
         let (save, writes) = mpsc::channel(2);
         let (refresh_secs, detail_secs) = settings.intervals();
         let (refresh_period, refresh_rx) = watch::channel(Duration::from_secs(refresh_secs));
@@ -134,7 +135,12 @@ impl Backend {
             refresh_rx,
         ));
         runtime.spawn(events(client.clone(), news, out.clone()));
-        runtime.spawn(details(client.clone(), selected, detail_rx, out.clone()));
+        runtime.spawn(details(
+            client.clone(),
+            selected,
+            detail_rx,
+            out.ctx.clone(),
+        ));
         runtime.spawn(run_commands(client, actions, out.clone(), refresh.clone()));
         // File sync must not occupy a scheduler worker. This thread owns the
         // write queue and can finish even when a live backend stops answering.
@@ -279,12 +285,23 @@ async fn run_commands(
         }
         let result = match command {
             Command::Cancel(id) => client.cancel_job(&id).await.map(|_| Outcome::Cancelled(id)),
-            Command::Undo => client.undo_last_cancel().await.map(Outcome::Restored),
-            Command::Rerun(id) => client.rerun_job(&id).await.map(Outcome::Reran),
-            Command::Clone(id) => read_detail(&client, &id)
+            Command::Undo => client
+                .undo_last_cancel()
                 .await
-                .map(|d| Outcome::Draft(d.spec)),
-            Command::Submit(spec) => client.submit_job(spec).await.map(Outcome::Submitted),
+                .map(|job| Outcome::Restored(job.map(|record| record.id))),
+            Command::Rerun(id) => client
+                .rerun_job(&id)
+                .await
+                .map(|job| Outcome::Reran(job.id)),
+            Command::Clone(id) => timeout(READ_TIMEOUT, client.get_spec(&id))
+                .await
+                .context("Job specification timed out")
+                .and_then(|r| r)
+                .map(|spec| Outcome::Draft(Box::new(spec))),
+            Command::Submit(spec) => client.submit_job(spec).await.map(|job| Outcome::Submitted {
+                id: job.id,
+                name: job.name,
+            }),
         };
         let changed = !matches!(
             result,
@@ -369,21 +386,14 @@ async fn next_snapshot(
     }
 }
 
-async fn read_detail(client: &Client, id: &str) -> Result<JobDetail> {
-    timeout(READ_TIMEOUT, client.get_job(id))
-        .await
-        .context("Job details timed out")?
-}
-
 async fn details(
     client: Client,
-    mut selected: watch::Receiver<Option<String>>,
+    mut selected: Worker<Detail>,
     mut period: watch::Receiver<Duration>,
-    out: Out,
+    ctx: egui::Context,
 ) {
     loop {
-        let current = selected.borrow_and_update().clone();
-        let Some(id) = current else {
+        let Some(request) = selected.start() else {
             if selected.changed().await.is_err() {
                 return;
             }
@@ -392,11 +402,16 @@ async fn details(
         tokio::select! {
             biased;
             changed = selected.changed() => if changed.is_err() { return },
-            _ = async {
-                let result = read_detail(&client, &id).await;
-                out.send(Update::Detail(id, result.map(Box::new))).await;
-                wait_interval(&mut period, Timer::now(), Duration::ZERO).await;
-            } => {}
+            result = timeout(READ_TIMEOUT, client.get_section(&request.id, request.scope)) => {
+                let detail = result.context("Job details timed out").and_then(|r| r)
+                    .map(Arc::new).map_err(|e| format!("{e:#}"));
+                selected.finish(request, detail);
+                ctx.request_repaint();
+                tokio::select! {
+                    changed = selected.changed() => if changed.is_err() { return },
+                    _ = wait_interval(&mut period, Timer::now(), Duration::ZERO) => {}
+                }
+            }
         }
     }
 }
@@ -549,7 +564,9 @@ mod tests {
             &Settings::default(),
             crate::Mode::Mock,
         )?;
-        backend.inspect.send_replace(Some("48223".into()));
+        backend
+            .inspect
+            .select(Some("48223"), purr_top::client::DetailScope::Overview);
         let sender = backend.save.clone();
         drop(backend);
         assert!(sender.is_closed());
@@ -560,19 +577,18 @@ mod tests {
     async fn stale_detail_cannot_block_a_new_selection_or_exit() -> Result<()> {
         let client = Arc::new(MockPurrClient::default());
         let jobs = client.list_jobs(JobFilter::default()).await?;
-        let (selector, selected) = watch::channel(Some(jobs[0].id.clone()));
-        let (out, mut rx) = output();
-        assert!(
-            out.tx
-                .try_send(Update::SettingsError(String::new()))
-                .is_ok()
-        );
+        let (mut selector, selected) = inspector::channel();
+        let scope = purr_top::client::DetailScope::Overview;
+        selector.select(Some(&jobs[0].id), scope);
         let (_interval, period) = watch::channel(Duration::from_secs(2));
-        let task = tokio::spawn(details(client, selected, period, out));
+        let task = tokio::spawn(details(client, selected, period, egui::Context::default()));
         tokio::task::yield_now().await;
-        selector.send_replace(Some(jobs[1].id.clone()));
-        assert!(matches!(rx.recv().await, Some(Update::SettingsError(_))));
-        assert!(matches!(rx.recv().await, Some(Update::Detail(id, Ok(_))) if id == jobs[1].id));
+        selector.select(Some(&jobs[1].id), scope);
+        tokio::task::yield_now().await;
+        let Some(Ok(detail)) = selector.receive() else {
+            anyhow::bail!("Missing latest job")
+        };
+        assert_eq!(detail.record.id, jobs[1].id);
         drop(selector);
         timeout(Duration::from_secs(1), task).await??;
         Ok(())
@@ -628,7 +644,7 @@ mod tests {
             matches!(rx.recv().await, Some(Update::Action(Ok(Outcome::Cancelled(i)))) if i == id)
         );
         assert!(
-            matches!(rx.recv().await, Some(Update::Action(Ok(Outcome::Restored(Some(r))))) if r.id == id)
+            matches!(rx.recv().await, Some(Update::Action(Ok(Outcome::Restored(Some(r))))) if r == id)
         );
         task.await?;
         assert!(wake.notified().now_or_never().is_some());

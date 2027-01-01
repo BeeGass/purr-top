@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 964 438" width="964" height="438" role="img" aria-labelledby="title desc" font-family="Inter, system-ui, sans-serif" font-size="16" fill="#eceef2">
+  <title id="title">Queue processing at 25,000 jobs</title>
+  <desc id="desc">Median CPU time per operation measured in milliseconds, before and after. The largest reductions were in processing a new tick and selecting five panel jobs.</desc>
+  <rect width="964" height="438" fill="#151619" rx="12"/>
+  <text x="24" y="39" font-size="22" font-weight="600">25,000 jobs</text>
+  <text x="180" y="38" fill="#bbc1cd">Median time per operation</text>
+  <g font-size="14">
+    <rect x="672" y="27" width="20" height="9" rx="2" fill="#98a1ae"/>
+    <text x="702" y="37">First push</text>
+    <rect x="827" y="27" width="20" height="9" rx="2" fill="#ebae52"/>
+    <text x="857" y="37">Optimized</text>
+  </g>
+  <g font-size="13" fill="#bbc1cd">
+    <path d="M208 96V412" stroke="#34383f"/>
+    <text x="208" y="84" text-anchor="middle">0 ms</text>
+    <path d="M349 96V412" stroke="#34383f"/>
+    <text x="349" y="84" text-anchor="middle">3 ms</text>
+    <path d="M490 96V412" stroke="#34383f"/>
+    <text x="490" y="84" text-anchor="middle">6 ms</text>
+    <path d="M631 96V412" stroke="#34383f"/>
+    <text x="631" y="84" text-anchor="middle">9 ms</text>
+    <path d="M772 96V412" stroke="#34383f"/>
+    <text x="772" y="84" text-anchor="middle">12 ms</text>
+    <text x="936" y="84" text-anchor="end">Speedup</text>
+  </g>
+  <g transform="translate(0 115)">
+    <text x="24" y="13" fill="#eceef2" font-weight="500">Panel selection</text>
+    <rect x="208" y="-6" width="496.07" height="10" rx="2" fill="#98a1ae"/>
+    <rect x="208" y="10" width="23.52" height="10" rx="2" fill="#ebae52"/>
+    <text x="831" y="0" fill="#bbc1cd" text-anchor="end" font-size="13">10.555</text>
+    <text x="831" y="20" fill="#ebae52" text-anchor="end" font-size="13">0.500</text>
+    <text x="936" y="14" text-anchor="end" font-weight="600" font-size="18">21.1×</text>
+  </g>
+  <g transform="translate(0 178)">
+    <text x="24" y="13" fill="#eceef2" font-weight="500">Elapsed-time tick</text>
+    <rect x="208" y="-6" width="547.49" height="10" rx="2" fill="#98a1ae"/>
+    <rect x="208" y="10" width="16.36" height="10" rx="2" fill="#ebae52"/>
+    <text x="831" y="0" fill="#bbc1cd" text-anchor="end" font-size="13">11.649</text>
+    <text x="831" y="20" fill="#ebae52" text-anchor="end" font-size="13">0.348</text>
+    <text x="936" y="14" text-anchor="end" font-weight="600" font-size="18">33.5×</text>
+  </g>
+  <g transform="translate(0 241)">
+    <text x="24" y="13" fill="#eceef2" font-weight="500">Changed IDs</text>
+    <rect x="208" y="-6" width="551.58" height="10" rx="2" fill="#98a1ae"/>
+    <rect x="208" y="10" width="35.46" height="10" rx="2" fill="#ebae52"/>
+    <text x="831" y="0" fill="#bbc1cd" text-anchor="end" font-size="13">11.736</text>
+    <text x="831" y="20" fill="#ebae52" text-anchor="end" font-size="13">0.754</text>
+    <text x="936" y="14" text-anchor="end" font-weight="600" font-size="18">15.6×</text>
+  </g>
+  <g transform="translate(0 304)">
+    <text x="24" y="13" fill="#eceef2" font-weight="500">Search</text>
+    <rect x="208" y="-6" width="145.38" height="10" rx="2" fill="#98a1ae"/>
+    <rect x="208" y="10" width="45.29" height="10" rx="2" fill="#ebae52"/>
+    <text x="831" y="0" fill="#bbc1cd" text-anchor="end" font-size="13">3.093</text>
+    <text x="831" y="20" fill="#ebae52" text-anchor="end" font-size="13">0.964</text>
+    <text x="936" y="14" text-anchor="end" font-weight="600" font-size="18">3.2×</text>
+  </g>
+  <g transform="translate(0 367)">
+    <text x="24" y="13" fill="#eceef2" font-weight="500">Priority order</text>
+    <rect x="208" y="-6" width="328.28" height="10" rx="2" fill="#98a1ae"/>
+    <rect x="208" y="10" width="19.82" height="10" rx="2" fill="#ebae52"/>
+    <text x="831" y="0" fill="#bbc1cd" text-anchor="end" font-size="13">6.985</text>
+    <text x="831" y="20" fill="#ebae52" text-anchor="end" font-size="13">0.422</text>
+    <text x="936" y="14" text-anchor="end" font-weight="600" font-size="18">16.6×</text>
+  </g>
+</svg>

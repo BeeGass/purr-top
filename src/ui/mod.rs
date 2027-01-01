@@ -1,6 +1,9 @@
 pub(crate) mod drawer;
 mod gpu;
 pub(crate) mod icons;
+mod index;
+#[cfg(test)]
+mod measure;
 pub(crate) mod queue;
 pub(crate) mod settings;
 mod shortcuts;

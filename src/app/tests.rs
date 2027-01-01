@@ -310,14 +310,14 @@ fn moving_selection_updates_open_inspection_and_escape_preserves_selection() {
     assert_eq!(w.app.queue.selected.as_ref(), Some(&second));
     w.press(Key::Enter, "");
     assert!(w.app.queue.drawer_open);
-    assert_eq!(w.app.backend.inspect.borrow().as_ref(), Some(&second));
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&second));
     w.press(Key::ArrowUp, "");
-    assert_eq!(w.app.backend.inspect.borrow().as_ref(), Some(&first));
+    assert_eq!(w.app.backend.inspect.selected().as_ref(), Some(&first));
     w.press(Key::K, "k");
     assert_eq!(w.app.queue.selected_index(), Some(0));
     w.press(Key::Escape, "");
     assert!(!w.app.queue.drawer_open);
-    assert!(w.app.backend.inspect.borrow().is_none());
+    assert!(w.app.backend.inspect.selected().is_none());
     assert_eq!(w.app.queue.selected.as_ref(), Some(&first));
 }
 
@@ -328,13 +328,25 @@ fn keyboard_at_queue_edge_preserves_current_inspection() {
     w.app.queue.selected = Some(first.clone());
     w.app.queue.drawer_open = true;
     w.app.detail_error = Some("Could not read job details".into());
-    w.press(Key::ArrowUp, "");
+    // Isolate navigation from a successful background refresh, which can
+    // legitimately replace the error between key-down and key-up frames.
+    let input = RawInput {
+        events: vec![Event::Key {
+            key: Key::ArrowUp,
+            physical_key: Some(Key::ArrowUp),
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        }],
+        ..Default::default()
+    };
+    drop(w.ctx.run(input, |ctx| w.app.keyboard(ctx)));
     assert_eq!(w.app.queue.selected.as_deref(), Some(first.as_str()));
     assert_eq!(
         w.app.detail_error.as_deref(),
         Some("Could not read job details")
     );
-    assert!(w.app.backend.inspect.borrow().is_none());
+    assert!(w.app.backend.inspect.selected().is_none());
 }
 
 #[test]

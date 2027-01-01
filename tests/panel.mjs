@@ -239,7 +239,25 @@ export async function run() {
             move(ix + (px - ix) * step / 5, iy + (py - iy) * step / 5);
             await sleep(25);
         }
-        await sleep(1250);
+        // Cross a real mock tick after the hover allocation settles. Static
+        // symbols must not redraw just because an elapsed meter changed.
+        await sleep(150);
+        let symbols = 0;
+        let meters = 0;
+        const counts = [];
+        function observe(actor) {
+            if (actor.has_style_class_name?.('purr-key') || actor.has_style_class_name?.('purr-mark'))
+                counts.push([actor, actor.connect('repaint', () => symbols++)]);
+            if (actor.has_style_class_name?.('purr-track'))
+                counts.push([actor, actor.connect('repaint', () => meters++)]);
+            actor.get_children().forEach(observe);
+        }
+        observe(preview);
+        await waitFor(() => meters > 0, 'Live elapsed meter stopped updating');
+        await sleep(60);
+        counts.forEach(([actor, signal]) => actor.disconnect(signal));
+        print(`Panel tick redrew ${symbols} status symbols and ${meters} elapsed meters`);
+        check(symbols === 0, 'A static status symbol was repainted on a telemetry tick');
         check(preview.mapped, 'Preview closed while the pointer was inside it');
         check(global.stage.key_focus === focus, 'Traversing the preview stole keyboard focus');
 

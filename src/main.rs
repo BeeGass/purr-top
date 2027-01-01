@@ -1,5 +1,6 @@
 mod app;
 mod backend;
+mod inspector;
 mod ui;
 
 use std::env;
