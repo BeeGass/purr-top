@@ -1,0 +1,2 @@
+# Keep diagnostics aligned with the stable release used to build both binaries.
+msrv = "1.101.0"

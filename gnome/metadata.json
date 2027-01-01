@@ -1,0 +1,7 @@
+{
+  "uuid": "purr-top@beegass.github.io",
+  "name": "purr-top",
+  "description": "Hover over the sleeping cat to see the purr queue, CPU allocation and GPU lending. Opens the full app when available.",
+  "shell-version": ["48", "49", "50"],
+  "version": 1
+}

@@ -1,0 +1,84 @@
+# API and verification
+
+The binary in `src/main.rs` starts eframe with wgpu. `src/backend.rs` owns
+the Tokio runtime, event subscriptions and bounded queues. `src/app.rs`
+handles input and selection. `src/ui/table.rs` draws visible rows using
+`egui_extras::TableBuilder`. The [client contract](../src/client/mod.rs),
+[model](../src/model.rs) and [storage](../src/templates.rs) can be tested separately.
+Inter and JetBrains Mono ship under the [SIL Open Font License](../assets/fonts/OFL.txt).
+
+```sh
+cargo fmt --all -- --check
+cargo test --workspace --locked
+cargo clippy --workspace --locked --all-targets --all-features -- -D warnings
+```
+
+On a host managed by purr, run checks in a bounded allocation, for example `purr run --cpus 6 --mem 9G --time 15m --shards 1 -- cargo test --locked`.
+
+The [verification script](../scripts/verify_fast.sh) separates source checks
+(`--stage 0`), the Rust matrix (`--stage 1`) and release builds
+(`--stage 2`). Use `--stage all` to run the three together.
+The static checks include the [purr guardrails](../scripts/guardrails)
+from revision `4efa53bf00671b7a77cc87d67bb2e0b94d4c4a18` and a negative
+suite which deliberately triggers each diagnostic. Run `cargo deny --locked
+check licenses sources` with cargo-deny to verify dependency licensing and
+origins.
+
+## Public interfaces
+
+| Boundary | Contract |
+| --- | --- |
+| [PurrClient](../src/client/mod.rs) | Async reads and explicit job actions. Mutations are serialized. A failed mutation is never implicitly retried. |
+| [Queue reader](../src/monitor.rs) | One read joins jobs, GPU telemetry and cached CPU capacity. A failed queue read retains the previous snapshot and marks it offline. |
+| [Desktop](../src/app.rs) | A bounded channel carries action results. A watch channel keeps the latest snapshot available to both the window and the panel. |
+| [Widget](../widget/src/main.rs) | Default stdout is one UTF-8 JSON object per line. `--once` exits after the first update. CLI mode omits history. |
+| [GNOME connection](../src/panel/linux.rs) | The app publishes the same [frame](../src/panel.rs) in a private runtime directory on Linux. A single newline-terminated known job ID can request inspection. No mutation or log command is accepted. |
+
+For data fields and host configuration see the [widget guide](widget.md).
+The HTTP adapter is read-only. Test failures against a live scheduler should
+be investigated separately from mock regressions.
+
+## Native and scheduler checks
+
+Two opt-in tests exercise external resources. The live check reads the
+configured cluster and, when run under purr, inspects its own allocation.
+The native gallery opens an X11 window and writes PNGs from wgpu. On a
+headless Ubuntu host install `xvfb xauth mesa-vulkan-drivers` as well.
+
+```sh
+cargo test --locked --test live -- --ignored --nocapture
+PURR_TOP_SCREENSHOTS=/tmp/purr-top-gallery xvfb-run -a \
+  -s '-screen 0 1440x900x24' cargo test --locked --bin purr-top \
+  render_native_gallery -- --ignored
+```
+
+The [GNOME smoke test](../tests/panel.mjs) uses a private session bus, temporary
+settings and a virtual Wayland monitor. It drives a virtual pointer and checks
+all four screen edges, keyboard focus, dismissal and optional app handoff.
+It needs `gnome-shell-test-tool`, `gnome-extensions` and `dbus-run-session`.
+On systems without a working headless GBM renderer, add
+`PURR_TOP_PANEL_SOFTWARE=1` for Bubblewrap and Mesa. Set
+`PURR_TOP_PANEL_SCREENSHOT` to a PNG path in a dedicated directory to save
+the native top and bottom captures.
+
+```sh
+cargo build --locked --release --workspace
+PURR_TOP_PANEL_NO_APP=1 PURR_TOP_PANEL_PAPER=1 bash tests/panel.sh ./target/release/purr-top-widget
+PURR_TOP_PANEL_WITH_APP=1 bash tests/panel.sh ./target/release/purr-top-widget
+```
+
+## Updating the figures
+
+Use only mock workloads. Save the native gallery to a scratch directory.
+For top and bottom GNOME screenshots, use the same folder with
+`PURR_TOP_PANEL_SCREENSHOT` set to a path ending in `widget.png`. For
+the standalone light view, set both the paper and no-app flags, then name
+the bottom capture `widget-paper.png`. For Waybar, save a screenshot of
+the module and its tooltip as `widget-waybar.png`.
+
+Run `python3 -B scripts/gallery.py --from-dir "$PURR_TOP_SCREENSHOTS"`
+from the repository root to update the supplied views. The SVG figures
+in [the asset directory](../.assets) embed unchanged PNG captures so
+native font rendering and GPU pixels survive on GitHub. The emblem is
+a vector drawing. Run `python3 -B scripts/gallery.py` to check dimensions,
+image encoding, the emblem and local documentation links.

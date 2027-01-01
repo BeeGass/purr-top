@@ -1,0 +1,15 @@
+name: Something is missing
+description: A missing feature in the desktop app or widget
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What would you like to do?
+      description: Describe the task and how you do it today.
+    validations:
+      required: true
+  - type: textarea
+    id: platform
+    attributes:
+      label: Which desktop environment and backend do you use?

@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+    branches: [main, dev]
+  pull_request:
+    branches: [main, dev]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - name: Source guardrails
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          bash scripts/verify_fast.sh --stage 0
+          bash scripts/check_promotion.sh --self-test
+      - name: Linux display development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl-dev libegl-dev
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+      - name: Independent widget and headless library
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          cargo test --locked -p purr-top --lib --no-default-features
+          cargo test --locked -p purr-top-widget
+          graph=$(cargo tree --locked -p purr-top-widget --edges normal --prefix none)
+          if grep -Eq '^(eframe|egui|wgpu|winit) v' <<< "$graph"; then
+            echo 'The widget gained a desktop dependency.' >&2
+            exit 1
+          fi
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo test --locked --workspace --all-features
+
+  licences:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          command: check licenses sources
+
+  green:
+    if: always()
+    needs: [linux, desktop, licences]
+    runs-on: ubuntu-slim
+    env:
+      LINUX: ${{ needs.linux.result }}
+      DESKTOP: ${{ needs.desktop.result }}
+      LICENCES: ${{ needs.licences.result }}
+    steps:
+      - name: Require all checks
+        run: |
+          printf 'Linux %s\nDesktop %s\nLicences %s\n' "$LINUX" "$DESKTOP" "$LICENCES"
+          test "$LINUX" = success && test "$DESKTOP" = success && test "$LICENCES" = success

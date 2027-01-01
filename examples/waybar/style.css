@@ -1,0 +1,42 @@
+/* Keep a copy of gnome/cat.svg next to this file. */
+window#waybar.purr-top {
+  background-color: #151619;
+  color: #eceef2;
+  border-top: 1px solid #262930;
+  font-family: Inter, sans-serif;
+  font-size: 12px;
+}
+
+#custom-purr-top {
+  padding: 0 12px 0 32px;
+  border-left: 1px solid #262930;
+  background-image: url("cat.svg");
+  background-repeat: no-repeat;
+  background-position: 8px center;
+  background-size: 18px 18px;
+}
+
+#custom-purr-top:hover {
+  background-color: #1e2126;
+}
+
+#custom-purr-top.idle,
+#custom-purr-top.connecting {
+  color: #9ba1ae;
+}
+
+#custom-purr-top.offline {
+  color: #f08060;
+}
+
+tooltip {
+  background-color: #1a1c20;
+  border: 1px solid #3a3f4b;
+  border-radius: 8px;
+}
+
+tooltip label {
+  color: #eceef2;
+  font-size: 12px;
+  padding: 8px 12px;
+}

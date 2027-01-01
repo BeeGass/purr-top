@@ -1,0 +1,22 @@
+name: Title
+
+on:
+  pull_request:
+    branches: [main, dev]
+    types: [opened, edited, reopened, synchronize]
+
+permissions: {}
+
+jobs:
+  title:
+    runs-on: ubuntu-slim
+    steps:
+      - name: Check the Conventional Commit title
+        env:
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          types='feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert'
+          if [[ ! $TITLE =~ ^($types)(\([a-z0-9./-]+\))?!?:\ .+ ]]; then
+            printf '%s\n' 'Use a Conventional Commit title such as fix(panel): retain the last queue.' >&2
+            exit 1
+          fi

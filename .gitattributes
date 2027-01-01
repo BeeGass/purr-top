@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.png binary
+*.otf binary
+*.ttf binary
+.assets/*.svg linguist-generated
+scripts/guardrails/*.py linguist-vendored
+*.tla linguist-language=TLA
+*.cfg linguist-vendored

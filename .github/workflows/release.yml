@@ -1,0 +1,135 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: version
+        name: Validate the release version and ancestry
+        run: |
+          version=$(python3 - <<'PY'
+          import re
+          import tomllib
+          from pathlib import Path
+
+          app, widget = [
+              tomllib.loads(path.read_text())["package"]["version"]
+              for path in (Path("Cargo.toml"), Path("widget/Cargo.toml"))
+          ]
+          if app != widget or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", app):
+              raise SystemExit("The app and widget need matching release versions.")
+          print(app)
+          PY
+          )
+          if [[ $GITHUB_REF == refs/tags/* ]]; then
+            test "$GITHUB_REF_NAME" = "v$version"
+            git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+
+  archives:
+    needs: version
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, target: x86_64-unknown-linux-gnu, extension: "" }
+          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-gnu, extension: "" }
+          - { os: macos-latest, target: aarch64-apple-darwin, extension: "" }
+          - { os: macos-latest, target: x86_64-apple-darwin, extension: "" }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, extension: ".exe" }
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      TARGET: ${{ matrix.target }}
+      EXTENSION: ${{ matrix.extension }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Linux display development libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libx11-dev libx11-xcb-dev libxcursor-dev libxi-dev libxrandr-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libgl-dev libegl-dev
+      - name: Build the two packages separately
+        run: |
+          rustup target add "$TARGET"
+          cargo build --locked --release --target "$TARGET" -p purr-top --bin purr-top
+          cargo build --locked --release --target "$TARGET" -p purr-top-widget
+      - name: Create archives
+        run: |
+          mkdir -p release archives
+          for package in purr-top purr-top-widget; do
+            directory="$package-$VERSION-$TARGET"
+            mkdir -p "release/$directory"
+            cp LICENSE "target/$TARGET/release/$package$EXTENSION" "release/$directory/"
+            if [[ $package == purr-top ]]; then
+              mkdir -p "release/$directory/licenses"
+              cp assets/fonts/{OFL.txt,FALLBACK-NOTICES.txt,Apache-2.0.txt} "release/$directory/licenses/"
+            elif [[ $RUNNER_OS == Linux ]]; then
+              cp -r gnome examples "release/$directory/"
+              cp gnome/cat.svg "release/$directory/examples/waybar/cat.svg"
+            fi
+            tar -czf "archives/$directory.tar.gz" -C release "$directory"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-${{ matrix.target }}
+          path: archives/*.tar.gz
+          if-no-files-found: error
+
+  publish:
+    needs: [version, archives]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: release-*
+          path: archives
+          merge-multiple: true
+      - name: Record checksums
+        working-directory: archives
+        run: sha256sum -- *.tar.gz > SHA256SUMS
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-checksums: archives/SHA256SUMS
+      - name: Publish the tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          flags=()
+          if [[ $VERSION == *-* ]]; then
+            flags+=(--prerelease)
+          fi
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "purr-top $VERSION" --generate-notes "${flags[@]}" archives/*

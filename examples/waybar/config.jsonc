@@ -1,0 +1,18 @@
+{
+  "name": "purr-top",
+  "layer": "top",
+  "position": "bottom",
+  "height": 30,
+  "modules-right": ["custom/purr-top"],
+  "custom/purr-top": {
+    // Put purr-top-widget on PATH. Use --backend mock to try the demo.
+    "exec": "purr-top-widget --backend cli --format waybar",
+    "return-type": "json",
+    "restart-interval": 5,
+    "format": "{text}",
+    "tooltip": true,
+    "escape": false,
+    "on-click": "command -v purr-top >/dev/null 2>&1 && purr-top --backend cli",
+    "exec-on-event": false
+  }
+}

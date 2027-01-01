@@ -1,0 +1,28 @@
+name: Main Promotion Policy
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  dev-ancestry:
+    runs-on: ubuntu-slim
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the pull request promotes a reviewed dev tree
+        env:
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          bash scripts/check_promotion.sh --self-test
+          bash scripts/check_promotion.sh --promote "$PR_HEAD" refs/remotes/origin/dev
+          bash scripts/check_promotion.sh --clean HEAD

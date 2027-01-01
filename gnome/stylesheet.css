@@ -1,0 +1,73 @@
+.purr-preview {
+    width: 388px;
+    background-color: #151619;
+    color: #eceef2;
+    border: 1px solid #3a3f4b;
+    border-radius: 12px;
+    font-family: Inter, sans-serif;
+    font-size: 13px;
+    font-weight: 400;
+}
+
+.purr-preview.purr-paper {
+    background-color: #ffffff;
+    border-color: #c8c3b8;
+    color: #18191c;
+}
+
+.purr-header, .purr-footer, .purr-stats, .purr-line {
+    padding: 0 16px;
+    spacing: 10px;
+}
+
+.purr-header { height: 46px; }
+.purr-title { font-size: 15px; font-weight: 600; }
+.purr-source, .purr-subtle, .purr-id, .purr-message {
+    font-size: 12px;
+    color: #9ba1ae;
+}
+
+.purr-paper .purr-source, .purr-paper .purr-subtle,
+.purr-paper .purr-id, .purr-paper .purr-message {
+    color: #575b66;
+}
+
+.purr-value, .purr-capacity, .purr-id, .purr-time {
+    font-family: "JetBrains Mono", monospace;
+    font-size: 12px;
+}
+
+.purr-meters { height: 18px; width: 76px; }
+.purr-stats {
+    height: 38px;
+    spacing: 24px;
+    background-color: #1a1c20;
+    border-top: 1px solid #262930;
+    border-bottom: 1px solid #262930;
+}
+
+.purr-paper .purr-stats {
+    background-color: #f6f5f2;
+    border-color: #e2dfd7;
+}
+
+.purr-stat { spacing: 6px; }
+.purr-key { width: 14px; height: 14px; }
+.purr-value { font-size: 13px; font-weight: 600; }
+.purr-message { padding: 24px 16px; }
+.purr-line { height: 40px; width: 356px; }
+.purr-mark { width: 16px; height: 16px; }
+.purr-name { font-size: 13px; font-weight: 500; }
+.purr-id { width: 64px; text-align: right; }
+.purr-runtime { spacing: 4px; width: 100px; }
+.purr-time { text-align: right; font-size: 12px; }
+.purr-track { height: 2px; }
+.purr-footer { height: 40px; border-top: 1px solid #262930; }
+.purr-paper .purr-footer { border-color: #e2dfd7; }
+.purr-open { color: #ebae52; }
+.purr-action { font-size: 12px; font-weight: 600; }
+.purr-open:hover { text-decoration: underline; }
+.purr-job:hover { background-color: #23272e; }
+.purr-paper .purr-job:hover { background-color: #f0eee9; }
+.purr-preview .purr-offline { color: #fc9475; }
+.purr-paper .purr-offline { color: #9f3217; }
