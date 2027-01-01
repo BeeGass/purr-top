@@ -12,6 +12,7 @@ use serde_json::json;
 use tokio::io::AsyncWriteExt;
 use unicode_width::UnicodeWidthStr;
 
+const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"), "\n");
 const HELP: &str = "\
 purr-top-widget [--backend mock|cli|http] [--wsl] [--format FORMAT] [--once] [--interval SECS]
 
@@ -26,6 +27,7 @@ Read the purr queue for a desktop bar or custom widget.
   --backend MODE     CLI by default, HTTP if PURR_ADDR is set, or mock for sample jobs
   --wsl              Use the purr CLI inside WSL
   -h, --help         Show this help
+  -V, --version      Show the installed version
 
 PURR_BIN selects the CLI executable. HTTP uses PURR_ADDR and the same
 TLS and bearer authentication settings as purr-top.
@@ -48,10 +50,12 @@ struct Options {
     interval: Option<Duration>,
 }
 
-fn options(
-    args: impl IntoIterator<Item = String>,
-    has_http_address: bool,
-) -> Result<Option<Options>> {
+enum Invocation {
+    Run(Options),
+    Print(&'static str),
+}
+
+fn options(args: impl IntoIterator<Item = String>, has_http_address: bool) -> Result<Invocation> {
     let mut args = args.into_iter();
     let (mut mode, mut wsl) = (None, false);
     let (mut format, mut once, mut interval) = (Format::default(), false, None);
@@ -67,7 +71,8 @@ fn options(
                 .ok_or_else(|| anyhow::anyhow!("{flag} needs a value"))
         };
         match flag {
-            "-h" | "--help" if inline.is_none() => return Ok(None),
+            "-h" | "--help" if inline.is_none() => return Ok(Invocation::Print(HELP)),
+            "-V" | "--version" if inline.is_none() => return Ok(Invocation::Print(VERSION)),
             "--once" if inline.is_none() => once = true,
             "--wsl" if inline.is_none() => wsl = true,
             "--backend" => mode = Some(Mode::parse(&value()?)?),
@@ -103,7 +108,7 @@ fn options(
         !wsl || matches!(mode, Mode::Cli),
         "--wsl requires the CLI backend"
     );
-    Ok(Some(Options {
+    Ok(Invocation::Run(Options {
         mode,
         wsl,
         format,
@@ -373,9 +378,12 @@ fn main() -> Result<()> {
                 .map_err(|_| anyhow::anyhow!("Options must be valid Unicode"))
         })
         .collect::<Result<Vec<_>>>()?;
-    let Some(opts) = options(args, address)? else {
-        print!("{HELP}");
-        return Ok(());
+    let opts = match options(args, address)? {
+        Invocation::Run(options) => options,
+        Invocation::Print(text) => {
+            print!("{text}");
+            return Ok(());
+        }
     };
     let client = opts.mode.client(opts.wsl)?;
     let settings = Store::discover()
@@ -419,18 +427,28 @@ mod tests {
         }
     }
 
-    fn parse(flags: &[&str], address: bool) -> Result<Option<Options>> {
+    fn parse(flags: &[&str], address: bool) -> Result<Invocation> {
         options(flags.iter().copied().map(str::to_owned), address)
+    }
+
+    fn run(flags: &[&str], address: bool) -> Result<Options> {
+        match parse(flags, address)? {
+            Invocation::Run(options) => Ok(options),
+            Invocation::Print(_) => bail!("Expected widget options"),
+        }
     }
 
     #[test]
     fn options_cover_help_output_formats_backends_and_polling() -> Result<()> {
-        assert!(parse(&["--help"], false)?.is_none());
+        assert!(matches!(
+            parse(&["--help"], false)?,
+            Invocation::Print(HELP)
+        ));
         assert!(HELP.contains("--format waybar"));
-        assert!(matches!(parse(&[], false)?.unwrap().mode, Mode::Cli));
-        assert!(matches!(parse(&[], true)?.unwrap().mode, Mode::Http));
-        assert!(matches!(parse(&["--wsl"], true)?.unwrap().mode, Mode::Cli));
-        let opts = parse(
+        assert!(matches!(run(&[], false)?.mode, Mode::Cli));
+        assert!(matches!(run(&[], true)?.mode, Mode::Http));
+        assert!(matches!(run(&["--wsl"], true)?.mode, Mode::Cli));
+        let opts = run(
             &[
                 "--backend=mock",
                 "--format",
@@ -439,8 +457,7 @@ mod tests {
                 "--interval=5",
             ],
             true,
-        )?
-        .unwrap();
+        )?;
         assert!(matches!(opts.mode, Mode::Mock));
         assert_eq!(opts.format, Format::Tooltip);
         assert!(opts.once);
@@ -452,6 +469,7 @@ mod tests {
             &["--format"],
             &["--format", "--once"],
             &["--backend", "http", "--wsl"],
+            &["--version=1"],
         ] {
             assert!(parse(invalid, false).is_err(), "{invalid:?}");
         }

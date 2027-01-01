@@ -20,7 +20,8 @@ if [[ $stage == 0 || $stage == all ]]; then
     "$python" -B scripts/guardrails/test_guardrails_non_vacuous.py scripts/guardrails/check_api_guardrails.py
     "$python" -B scripts/gallery.py
     bash scripts/check_promotion.sh --self-test
-    for f in scripts/*.sh gnome/install.sh tests/panel.sh widget/tests/*.sh; do bash -n "$f"; done
+    for f in scripts/*.sh packaging/*/*.sh gnome/install.sh tests/panel.sh widget/tests/*.sh; do bash -n "$f"; done
+    sh -n packaging/linux/try.sh
     for f in gnome/*.js tests/panel.mjs; do node --check "$f"; done
 fi
 if [[ $stage == 1 || $stage == all ]]; then

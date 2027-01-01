@@ -72,16 +72,68 @@ jobs:
           cargo build --locked --release --target "$TARGET" -p purr-top-widget
       - name: Package and test the extracted app and widget
         run: bash scripts/package.sh "$VERSION" "$TARGET" "target/$TARGET/release" archives
+      - name: Build Linux packages and exercise the native container
+        if: runner.os == 'Linux'
+        run: |
+          bash packaging/linux/build.sh "$VERSION" "$TARGET" archives
+          for component in purr-top purr-top-widget; do
+            cpu=$(uname -m)
+            archive="archives/$component-$VERSION-1-$cpu.pkg.tar.zst"
+            tar --zstd -xOf "$archive" .PKGINFO | grep -Fx "arch = $cpu"
+            tar --zstd -xOf "$archive" "usr/bin/$component" | cmp "target/$TARGET/release/$component" -
+          done
+          arch=$(dpkg --print-architecture)
+          bash packaging/container/stage.sh "$VERSION" archives image "$arch"
+          docker build -f packaging/container/Dockerfile -t purr-top-test image
+          test "$(docker run --rm --read-only --network none purr-top-test --version)" = "purr-top-widget $VERSION"
+          docker run --rm --read-only --network none purr-top-test --backend mock --format json --once |
+            python3 -c 'import json,sys
+          frame = json.load(sys.stdin)
+          if frame["backend"] != "Mock cluster" or frame["offline"] or not frame["summary"]["jobs"]:
+              raise SystemExit("Expected a nonempty mock queue from the container")'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: release-${{ matrix.target }}
-          path: archives/*.tar.gz
+          path: archives/
           if-no-files-found: error
           overwrite: true
           compression-level: 0
 
-  prepare:
+  install:
     needs: [version, archives]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, cpu: x86_64, distro: 'ubuntu:24.04', suffix: '_amd64.deb' }
+          - { os: ubuntu-24.04-arm, cpu: aarch64, distro: 'ubuntu:24.04', suffix: '_arm64.deb' }
+          - { os: ubuntu-24.04, cpu: x86_64, distro: 'fedora:latest', suffix: '-1.x86_64.rpm' }
+          - { os: ubuntu-24.04-arm, cpu: aarch64, distro: 'fedora:latest', suffix: '-1.aarch64.rpm' }
+          - { os: ubuntu-24.04, cpu: x86_64, distro: 'archlinux:latest', suffix: '-1-x86_64.pkg.tar.zst' }
+    runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      DISTRO: ${{ matrix.distro }}
+      SUFFIX: ${{ matrix.suffix }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-${{ matrix.cpu }}-unknown-linux-gnu
+          path: archives
+      - name: Install the widget alone, add the desktop and remove each
+        run: |
+          separator=-
+          if [[ $SUFFIX == *.deb ]]; then separator=_; fi
+          tail="$separator$VERSION$SUFFIX"
+          docker run --rm -v "$PWD/packaging/linux/try.sh:/try.sh:ro" \
+            -v "$PWD/archives:/packages:ro" "$DISTRO" sh /try.sh "$VERSION" \
+            "/packages/purr-top$tail" "/packages/purr-top-widget$tail"
+
+  prepare:
+    needs: [version, archives, install]
     runs-on: ubuntu-24.04
     env:
       VERSION: ${{ needs.version.outputs.version }}
@@ -94,7 +146,7 @@ jobs:
           pattern: release-*
           path: archives
           merge-multiple: true
-      - name: Verify all ten archives and preview the release
+      - name: Verify all downloads and preview the release
         run: |
           python3 -B scripts/release.py prepare archives --run-id "$GITHUB_RUN_ID"
           python3 -B scripts/release.py verify archives --run-id "$GITHUB_RUN_ID" --tag "v$VERSION"
@@ -114,6 +166,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      packages: write
       id-token: write
       attestations: write
     env:
@@ -130,9 +183,39 @@ jobs:
         run: |
           python3 -B scripts/release.py verify archives --tag "$GITHUB_REF_NAME" --run-id "$GITHUB_RUN_ID"
           (cd archives && sha256sum --check SHA256SUMS)
+          bash packaging/container/stage.sh "$VERSION" archives image amd64 arm64
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
         with:
           subject-checksums: archives/SHA256SUMS
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish the multi-architecture widget
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: image
+          file: packaging/container/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/beegass/purr-top:${{ needs.version.outputs.version }}
+            ${{ !contains(needs.version.outputs.version, '-') && 'ghcr.io/beegass/purr-top:latest' || '' }}
+          annotations: |
+            index:org.opencontainers.image.source=https://github.com/BeeGass/purr-top
+            index:org.opencontainers.image.description=Read-only purr queue for desktop bars and headless clients on Linux amd64 and arm64
+            index:org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            index:org.opencontainers.image.revision=${{ github.sha }}
+            index:org.opencontainers.image.licenses=MIT
+          labels: |
+            org.opencontainers.image.version=${{ needs.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Verify both registry platforms
+        run: |
+          docker buildx imagetools inspect --raw "ghcr.io/beegass/purr-top:$VERSION" |
+            jq -e '[.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"]'
       - name: Publish the tag
         env:
           GH_TOKEN: ${{ github.token }}
@@ -141,6 +224,8 @@ jobs:
           if [[ $VERSION == *-* ]]; then
             flags+=(--prerelease)
           fi
+          title=$(sed -n '1s/^# //p' archives/release.md)
+          tail -n +3 archives/release.md > "$RUNNER_TEMP/notes.md"
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "purr-top $VERSION" --notes-file archives/release.md "${flags[@]}" \
-            archives/*.tar.gz archives/SHA256SUMS
+            --title "$title" --notes-file "$RUNNER_TEMP/notes.md" "${flags[@]}" \
+            archives/*.tar.gz archives/*.zip archives/*.deb archives/*.rpm archives/*.pkg.tar.zst archives/SHA256SUMS
