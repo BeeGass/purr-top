@@ -4,16 +4,17 @@ A native desktop queue and an independent status-bar widget for
 [BeeGass/purr](https://github.com/BeeGass/purr). See which jobs are
 running, why a job is waiting, and who is borrowing an idle GPU.
 
+[Download purr-top](https://github.com/BeeGass/purr-top/releases/latest) · [Install the app or widget](docs/installation.md) · [Container image](https://github.com/BeeGass/purr-top/pkgs/container/purr-top) · [Changelog](CHANGELOG.md)
+
 ![The purr-top queue with running, pending and reclaimed jobs](.assets/spacious.svg)
 
 ## Try the queue
 
-From this checkout, with [Rust and the desktop dependencies](docs/installation.md)
-installed, run the mock cluster. It simulates 24 jobs on four nodes without
-executing any submitted command.
+After installing the desktop, run the mock cluster. It simulates 24 jobs
+on four nodes without executing any submitted command.
 
 ```sh
-cargo run --locked -- --backend mock
+purr-top --backend mock
 ```
 
 Press `/` to search, `j` or `k` to move, and **Enter** to inspect a job.
@@ -24,6 +25,11 @@ The [settings gear](.assets/appearance.svg) lets you adjust density,
 columns, shortcuts, monitoring and [appearance](.assets/paper.svg).
 
 ## Install either component
+
+The [release page](https://github.com/BeeGass/purr-top/releases/latest)
+has separate DEB, RPM, Arch, macOS and Windows downloads. The
+[container](docs/installation.md#container) runs the read-only widget on
+Linux amd64 and arm64. To build locally, use either row below.
 
 | Component | From this checkout | Nix |
 | --- | --- | --- |
@@ -41,9 +47,10 @@ macOS and Windows with a WSL scheduler.
 | --- | --- |
 | ![Hovering over the cat in Warm Graphite](.assets/widget.svg) | ![Warm Paper preview above a custom bottom bar](.assets/widget-paper.svg) |
 
-After installing the widget, run `bash gnome/install.sh --enable` for the
-GNOME integration. This enables user extensions and adds the sleeping cat
-to your panel at the next sign-in. Hover to see live jobs. Click a job to
+The native Linux widget packages include the GNOME extension. Enable
+**purr-top** in Extensions after signing back in. For a source build or
+tar archive, run `bash gnome/install.sh --enable` from the extracted
+directory. Hover over the sleeping cat to see live jobs. Click a job to
 open its inspector if the desktop app is available.
 
 The [widget guide](docs/widget.md) covers [Waybar](.assets/widget-waybar.svg),

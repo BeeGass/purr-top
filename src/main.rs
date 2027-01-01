@@ -17,10 +17,18 @@ struct Options {
     inspect: Option<String>,
 }
 
+enum Invocation {
+    Run(Options),
+    Print(&'static str),
+}
+
+const VERSION: &str = concat!(env!("CARGO_PKG_NAME"), " ", env!("CARGO_PKG_VERSION"), "\n");
 const HELP: &str = "\
 purr-top [--backend mock|cli|http] [--wsl] [--inspect ID]
 
 --inspect ID  Open a job in the inspector.
+-h, --help    Show this help.
+-V, --version Show the installed version.
 
 PURR_BIN selects CLI, PURR_ADDR selects read-only HTTP. Without configuration the demo runs locally.
 TLS options: PURR_TLS_CA, PURR_TLS_CERT, PURR_TLS_KEY. Use SLURM_JWT for bearer authentication.
@@ -29,7 +37,7 @@ TLS options: PURR_TLS_CA, PURR_TLS_CERT, PURR_TLS_KEY. Use SLURM_JWT for bearer 
 fn options(
     args: impl IntoIterator<Item = String>,
     configured: impl Fn(&str) -> bool,
-) -> Result<Option<Options>> {
+) -> Result<Invocation> {
     let mut args = args.into_iter();
     let mut mode = None;
     let mut wsl = false;
@@ -46,7 +54,8 @@ fn options(
                 .ok_or_else(|| anyhow!("{flag} needs a value"))
         };
         match flag {
-            "-h" | "--help" if inline.is_none() => return Ok(None),
+            "-h" | "--help" if inline.is_none() => return Ok(Invocation::Print(HELP)),
+            "-V" | "--version" if inline.is_none() => return Ok(Invocation::Print(VERSION)),
             "--wsl" if inline.is_none() => wsl = true,
             "--inspect" => inspect = Some(value()?),
             "--backend" => mode = Some(value()?),
@@ -61,7 +70,7 @@ fn options(
         None => Mode::Mock,
     };
     ensure!(!wsl || mode == Mode::Cli, "--wsl requires the CLI backend");
-    Ok(Some(Options { mode, wsl, inspect }))
+    Ok(Invocation::Run(Options { mode, wsl, inspect }))
 }
 
 fn main() -> Result<()> {
@@ -73,9 +82,12 @@ fn main() -> Result<()> {
         })
         .collect::<Result<Vec<_>>>()?;
     let configured = |key: &str| env::var_os(key).is_some_and(|s| !s.is_empty());
-    let Some(Options { mode, wsl, inspect }) = options(args, configured)? else {
-        print!("{HELP}");
-        return Ok(());
+    let Options { mode, wsl, inspect } = match options(args, configured)? {
+        Invocation::Run(options) => options,
+        Invocation::Print(text) => {
+            print!("{text}");
+            return Ok(());
+        }
     };
     let client = mode.client(wsl)?;
     // Load geometry before creating the native window. No file reads in the paint loop.
@@ -139,24 +151,30 @@ mod tests {
 
     #[test]
     fn options_select_backend_and_require_a_job_id_for_inspect() -> Result<()> {
-        fn parse(flags: &[&str], keys: &[&str]) -> Result<Option<Options>> {
+        fn parse(flags: &[&str], keys: &[&str]) -> Result<Invocation> {
             options(flags.iter().map(|flag| (*flag).to_owned()), |key| {
                 keys.contains(&key)
             })
         }
+        fn run(flags: &[&str], keys: &[&str]) -> Result<Options> {
+            match parse(flags, keys)? {
+                Invocation::Run(options) => Ok(options),
+                Invocation::Print(_) => bail!("Expected desktop options"),
+            }
+        }
 
-        assert_eq!(parse(&[], &[])?.unwrap().mode, Mode::Mock);
-        assert_eq!(parse(&[], &["PURR_BIN"])?.unwrap().mode, Mode::Cli);
-        assert_eq!(parse(&[], &["PURR_ADDR"])?.unwrap().mode, Mode::Http);
-        assert_eq!(parse(&["--wsl"], &["PURR_ADDR"])?.unwrap().mode, Mode::Cli);
-        let explicit = parse(&["--backend=mock", "--inspect=48223_1"], &["PURR_BIN"])?;
-        let explicit = explicit.unwrap();
+        assert_eq!(run(&[], &[])?.mode, Mode::Mock);
+        assert_eq!(run(&[], &["PURR_BIN"])?.mode, Mode::Cli);
+        assert_eq!(run(&[], &["PURR_ADDR"])?.mode, Mode::Http);
+        assert_eq!(run(&["--wsl"], &["PURR_ADDR"])?.mode, Mode::Cli);
+        let explicit = run(&["--backend=mock", "--inspect=48223_1"], &["PURR_BIN"])?;
         assert_eq!(explicit.mode, Mode::Mock);
         assert_eq!(explicit.inspect.as_deref(), Some("48223_1"));
         assert!(parse(&["--inspect", "--wsl"], &[]).is_err());
         assert!(parse(&["--inspect", "   "], &[]).is_err());
         assert!(parse(&["--backend", "http", "--wsl"], &[]).is_err());
-        assert!(parse(&["--help"], &[])?.is_none());
+        assert!(parse(&["--version=1"], &[]).is_err());
+        assert!(matches!(parse(&["--help"], &[])?, Invocation::Print(HELP)));
         Ok(())
     }
 }

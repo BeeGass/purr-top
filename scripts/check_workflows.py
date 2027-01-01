@@ -45,6 +45,11 @@ def _check(path: Path) -> None:
         publish = jobs["publish"]
         if publish.get("if") != PUBLISH or "prepare" not in publish["needs"]:
             raise ValueError("Publication must follow preparation on a version tag push")
+        if "install" not in jobs["prepare"]["needs"]:
+            raise ValueError("Release preparation requires clean package installs")
+        for name, job in jobs.items():
+            if (job.get("permissions", {}).get("packages") == "write") != (name == "publish"):
+                raise ValueError("Only tag publication may write registry packages")
 
 
 def main() -> None:

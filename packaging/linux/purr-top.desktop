@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=purr-top
+Comment=Monitor purr jobs and GPU usage
+Exec=purr-top
+Icon=purr-top
+Terminal=false
+Type=Application
+Categories=System;Monitor;
+StartupWMClass=purr-top

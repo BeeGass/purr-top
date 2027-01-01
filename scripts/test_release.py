@@ -6,6 +6,7 @@ from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
 import unittest
+import zipfile
 
 from release import _stage, _version
 
@@ -85,6 +86,29 @@ class ReleaseTests(unittest.TestCase):
                 members = [_member(f"{folder}/{name}") for name in files]
                 members.append(_member(f"{folder}/{binary}", mode=0o644 if windows else 0o755))
                 _write_archive(self.directory / f"{folder}.tar.gz", members)
+                if windows:
+                    with zipfile.ZipFile(self.directory / f"{folder}.zip", "w") as z:
+                        for entry, data in members:
+                            z.writestr(entry.name, data)
+                elif "linux" in target:
+                    cpu, _, _ = target.partition("-")
+                    deb = "amd64" if cpu == "x86_64" else "arm64"
+                    (self.directory / f"{package}_{VERSION}_{deb}.deb").write_bytes(b"!<arch>\nfixture")
+                    (self.directory / f"{package}-{VERSION}-1.{cpu}.rpm").write_bytes(b"\xed\xab\xee\xdbfixture")
+                    (self.directory / f"{package}-{VERSION}-1-{cpu}.pkg.tar.zst").write_bytes(b"\x28\xb5\x2f\xfdfixture")
+
+    def test_packages_and_windows_content_must_match(self) -> None:
+        self._write_archives()
+        deb = self.directory / f"purr-top_{VERSION}_arm64.deb"
+        deb.write_bytes(b"unexpected package")
+        with self.assertRaisesRegex(ValueError, "native package format"):
+            _stage(self.directory, VERSION, RUN_ID, verify=False)
+        self._write_archives()
+        folder = f"purr-top-{VERSION}-x86_64-pc-windows-msvc"
+        with zipfile.ZipFile(self.directory / f"{folder}.zip", "w") as archive:
+            archive.writestr(f"{folder}/purr-top.exe", b"changed fixture")
+        with self.assertRaisesRegex(ValueError, "Different ZIP content"):
+            _stage(self.directory, VERSION, RUN_ID, verify=False)
 
     def test_version_requires_matching_manifests_lockfile_and_tag(self) -> None:
         self._write_versions(VERSION, VERSION)
@@ -162,7 +186,7 @@ class ReleaseTests(unittest.TestCase):
         ledger = self.directory / "SHA256SUMS"
         original = ledger.read_bytes()
         rows = original.splitlines(keepends=True)
-        self.assertEqual(len(rows), 10)
+        self.assertEqual(len(rows), 24)
         for changed in (rows[1:], rows + rows[:1]):
             ledger.write_bytes(b"".join(changed))
             with self.assertRaisesRegex(ValueError, "SHA256SUMS"):

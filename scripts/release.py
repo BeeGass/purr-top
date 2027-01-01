@@ -6,6 +6,7 @@ from pathlib import Path, PurePosixPath
 import re
 import tarfile
 import tomllib
+import zipfile
 from zlib import error as CompressionError
 
 __all__ = ["main"]
@@ -112,26 +113,52 @@ def _check_archive(path: Path, package: str, target: str) -> None:
                 raise ValueError(f"{path.name} has data after its tar end marker")
 
 
-def _notes(version: str, run_id: int) -> str:
-    docs = f"{REPO}/blob/v{version}/docs"
-    return f"""# purr-top v{version}
+def _check_zip(path: Path) -> None:
+    # The Windows archive that passed the executable smoke tests is the reference.
+    with tarfile.open(path.with_suffix(".tar.gz"), "r:gz") as source, zipfile.ZipFile(path) as z:
+        files = {m.name: m for m in source if m.isfile()}
+        folders = {parent.as_posix() + "/" for name in files for parent in PurePosixPath(name).parents
+                   if parent != PurePosixPath(".")}
+        if len(z.namelist()) != len(set(z.namelist())):
+            raise ValueError(f"Duplicate entry in {path.name}")
+        for entry in z.infolist():
+            if entry.is_dir() and entry.filename in folders:
+                continue
+            member = files.pop(entry.filename, None)
+            if member is None or entry.file_size != member.size or entry.external_attr >> 28 == 10:
+                raise ValueError(f"Unexpected ZIP entry {entry.filename!r}")
+            with source.extractfile(member) as original, z.open(entry) as actual:
+                if hashlib.file_digest(original, "sha256").digest() != hashlib.file_digest(actual, "sha256").digest():
+                    raise ValueError(f"Different ZIP content for {entry.filename!r}")
+        if files:
+            raise ValueError(f"Missing ZIP files in {path.name}")
 
-Choose the archives for your operating system and CPU architecture. The desktop app
-and widget install independently.
 
-- **Desktop app** (`purr-top-{version}-<target>.tar.gz`). Extract the archive and run
-  `purr-top --backend mock` to try the queue without a scheduler.
-  See the [installation guide]({docs}/installation.md) for platform requirements.
-- **Queue widget** (`purr-top-widget-{version}-<target>.tar.gz`). Extract the archive and
-  run `purr-top-widget --backend mock --format tooltip --once` to preview a queue.
-  See the [widget guide]({docs}/widget.md) for GNOME, Waybar and Polybar setup.
+def _native_packages(version: str) -> dict[str, bytes]:
+    expected = {}
+    for package in PACKAGES:
+        for cpu, deb in (("x86_64", "amd64"), ("aarch64", "arm64")):
+            expected[f"{package}_{version}_{deb}.deb"] = b"!<arch>\n"
+            expected[f"{package}-{version}-1.{cpu}.rpm"] = b"\xed\xab\xee\xdb"
+            expected[f"{package}-{version}-1-{cpu}.pkg.tar.zst"] = b"\x28\xb5\x2f\xfd"
+    return expected
 
-The Windows executables have the `.exe` extension. These downloads include no scheduler.
 
-Compare each downloaded archive's SHA-256 digest with its entry in `SHA256SUMS`.
-Use `gh attestation verify <archive> --repo BeeGass/purr-top` to verify its build
-provenance. See the [build and verification run]({REPO}/actions/runs/{run_id}).
-"""
+def _notes(version: str, run_id: int, assets: set[str]) -> str:
+    body = (ROOT / "packaging/release-notes.md").read_text(encoding="utf-8")
+    download = f"{REPO}/releases/download/v{version}"
+    values = {
+        "version": version, "source": f"{REPO}/blob/v{version}", "download": download,
+        "release": f"{REPO}/releases/tag/v{version}", "run": f"{REPO}/actions/runs/{run_id}",
+    }
+    for key, value in values.items():
+        body = body.replace("{{" + key + "}}", value)
+    if "{{" in body or not body.startswith(f"# purr-top v{version} "):
+        raise ValueError("Invalid release notes header or template variable")
+    linked = set(re.findall(re.escape(download) + r"/([^)]+)\)", body))
+    if linked != assets | {"SHA256SUMS"}:
+        raise ValueError("Release notes must link exactly the verified downloads")
+    return body
 
 
 def _stage(directory: Path, version: str, run_id: int, *, verify: bool) -> None:
@@ -145,7 +172,10 @@ def _stage(directory: Path, version: str, run_id: int, *, verify: bool) -> None:
         for target in TARGETS
     }
     files = {path.name: path for path in directory.iterdir()}
-    expected = set(archives)
+    packages = _native_packages(version)
+    zips = {name.removesuffix(".tar.gz") + ".zip" for name in archives if "windows" in name}
+    assets = set(archives) | packages.keys() | zips
+    expected = assets.copy()
     if verify:
         expected.update({"SHA256SUMS", "release.md"})
     if expected != files.keys():
@@ -158,16 +188,24 @@ def _stage(directory: Path, version: str, run_id: int, *, verify: bool) -> None:
             raise ValueError(f"Invalid or empty release file {path.name!r}")
 
     checksums = []
-    for name, (package, target) in sorted(archives.items()):
+    for name in sorted(assets):
         path = files[name]
-        _check_archive(path, package, target)
+        if name in archives:
+            _check_archive(path, *archives[name])
+        elif name in zips:
+            _check_zip(path)
+        else:
+            magic = packages[name]
+            with path.open("rb") as package_file:
+                if package_file.read(len(magic)) != magic:
+                    raise ValueError(f"Incorrect native package format in {name}")
         with path.open("rb") as archive:
             digest = hashlib.file_digest(archive, "sha256").hexdigest()
         checksums.append(f"{digest}  {name}\n")
 
     metadata = {
         "SHA256SUMS": "".join(checksums).encode("utf-8"),
-        "release.md": _notes(version, run_id).encode("utf-8"),
+        "release.md": _notes(version, run_id, assets).encode("utf-8"),
     }
     for name, content in metadata.items():
         path = directory / name
@@ -200,7 +238,7 @@ def main() -> None:
                 options.directory, version, options.run_id, verify=options.command == "verify"
             )
     except (
-        ValueError, OSError, KeyError, TypeError, EOFError, tarfile.TarError, CompressionError
+        ValueError, OSError, KeyError, TypeError, EOFError, tarfile.TarError, zipfile.BadZipFile, CompressionError
     ) as error:
         parser.exit(1, f"Release verification failed. {error}\n")
 
