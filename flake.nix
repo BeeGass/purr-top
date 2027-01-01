@@ -78,7 +78,10 @@
           };
 
           shell = pkgs.mkShell {
-            packages = with pkgs; [ rustc cargo clippy rustfmt pkg-config ];
+            packages = with pkgs; [
+              rustc cargo clippy rustfmt pkg-config nodejs actionlint shellcheck
+              (python3.withPackages (ps: [ ps.pyyaml ]))
+            ];
             buildInputs = libraries;
             LD_LIBRARY_PATH = libraryPath;
           };
