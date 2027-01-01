@@ -27,4 +27,8 @@ jobs:
           policy="$RUNNER_TEMP/check_promotion.sh"
           git show "$BASE:scripts/check_promotion.sh" > "$policy"
           bash "$policy" --promote "$PR_HEAD" refs/remotes/origin/dev
-          bash "$policy" --promote HEAD refs/remotes/origin/dev
+          # GitHub's temporary merge commit lacks the head's promotion trailer.
+          # Require exactly the approved tree, even for older dev revisions.
+          approved=$(git rev-parse --verify "$PR_HEAD^{tree}")
+          merged=$(git rev-parse --verify 'HEAD^{tree}')
+          test "$approved" = "$merged"

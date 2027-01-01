@@ -1,5 +1,6 @@
 """Tests for the version, archive and publication checks."""
 
+import gzip
 from io import BytesIO
 from pathlib import Path
 import tarfile
@@ -140,6 +141,18 @@ class ReleaseTests(unittest.TestCase):
         ):
             with self.subTest(error=error), self.assertRaisesRegex(ValueError, error):
                 _write_archive(archive, members)
+                _stage(self.directory, VERSION, RUN_ID, verify=False)
+
+    def test_tar_needs_both_end_blocks_and_zero_padding(self) -> None:
+        self._write_archives()
+        archive = self.directory / f"purr-top-{VERSION}-{LINUX}.tar.gz"
+        with tarfile.open(archive) as stream:
+            stream.getmembers()
+            prefix = gzip.decompress(archive.read_bytes())[:stream.offset]
+        block = bytes(tarfile.BLOCKSIZE)
+        for trailer in (block, b"x" * len(block) + block, block * 2 + b"extra"):
+            with self.subTest(size=len(trailer)), self.assertRaisesRegex(ValueError, "tar end"):
+                archive.write_bytes(gzip.compress(prefix + trailer))
                 _stage(self.directory, VERSION, RUN_ID, verify=False)
 
     def test_verified_payload_requires_exact_checksums_and_notes(self) -> None:

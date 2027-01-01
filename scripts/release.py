@@ -101,7 +101,12 @@ def _check_archive(path: Path, package: str, target: str) -> None:
             required.remove(name)
         if required:
             raise ValueError(f"{path.name} is missing members {sorted(required)}")
-        # Read through the gzip footer and reject extra data after the tar end marker.
+        # tarfile can stop after consuming a malformed header. Check both zero
+        # blocks at the end of the last member, then read through the gzip footer.
+        archive.fileobj.seek(archive.offset)
+        marker = bytes(2 * tarfile.BLOCKSIZE)
+        if archive.fileobj.read(len(marker)) != marker:
+            raise ValueError(f"{path.name} has an invalid tar end marker")
         while chunk := archive.fileobj.read(65536):
             if chunk.strip(b"\0"):
                 raise ValueError(f"{path.name} has data after its tar end marker")
