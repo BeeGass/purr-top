@@ -109,7 +109,7 @@ pub(super) fn show(ui: &mut Ui, p: Palette) {
         "Shift Z X C V B N M , . / Shift ↑ Del",
         "Ctrl Fn Alt Meta Space Alt Meta ← ↓ →",
     ];
-    let id = ui.id().with("rehearsal");
+    let id = ui.scope_id().with("rehearsal");
     let mut selected = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(1);
     let mut hover = None;
     let mut caps = Vec::new();
@@ -147,7 +147,7 @@ pub(super) fn show(ui: &mut Ui, p: Palette) {
                 let hit = ui
                     .interact(r, id.with((i, y)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand);
-                hit.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, BINDINGS[b].name));
+                hit.widget_info(|| WidgetInfo::labeled(Role::Button, true, BINDINGS[b].name));
                 if hit.hovered() || hit.has_focus() {
                     hover = Some(b);
                 }
@@ -176,9 +176,7 @@ pub(super) fn show(ui: &mut Ui, p: Palette) {
         let hit = ui
             .interact(r, id.with(i), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        hit.widget_info(|| {
-            WidgetInfo::selected(WidgetType::SelectableLabel, true, i == selected, b.name)
-        });
+        hit.widget_info(|| WidgetInfo::selected(Role::Button, true, i == selected, b.name));
         if hit.hovered() || hit.has_focus() {
             hover = Some(i);
         }

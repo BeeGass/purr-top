@@ -228,7 +228,7 @@ impl Palette {
         v.widgets.active.bg_stroke = Stroke::new(1_f32, self.accent);
         v.widgets.open.bg_stroke = Stroke::new(1_f32, self.accent);
         ctx.set_visuals(v);
-        ctx.style_mut(|s| {
+        ctx.global_style_mut(|s| {
             s.text_styles.insert(TextStyle::Body, regular(12.5));
             s.text_styles.insert(TextStyle::Button, medium(12.));
             s.text_styles.insert(TextStyle::Small, medium(11.));

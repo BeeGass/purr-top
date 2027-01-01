@@ -210,7 +210,6 @@ impl Queue {
     }
 
     fn rows(&mut self, ui: &mut Ui, p: Palette, s: &Settings, layout: &Layout) -> Option<Action> {
-        ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
         let panel = ui.max_rect();
         let top = panel.top() + layout.header;
         let clip = ui
@@ -232,13 +231,14 @@ impl Queue {
             )
         });
         let mut builder = TableBuilder::new(ui)
+            .cell_margin(egui::Margin::ZERO)
             .id_salt("queue")
             .sense(Sense::click())
             .striped(false)
             .resizable(false)
             .auto_shrink([false, false])
             .animate_scrolling(false)
-            .drag_to_scroll(false);
+            .drag_to_scroll(egui::scroll_area::DragScroll::Never);
         for (_, width) in &layout.columns {
             builder = builder.column(Width::exact(*width).clip(true));
         }
@@ -385,7 +385,7 @@ impl Queue {
                         (1., *color),
                     );
                 }
-                let menu_id = Id::new(("row-menu", &job.id));
+                let menu_id = Id::unique(("row-menu", &job.id));
                 let hot = hit.contains_pointer();
                 if hit.secondary_clicked() {
                     hit.ctx
@@ -560,7 +560,7 @@ impl Queue {
                         regular(13.),
                         col,
                     );
-                    btn.widget_info(|| WidgetInfo::labeled(WidgetType::Button, true, label));
+                    btn.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
                     if btn.on_hover_cursor(CursorIcon::PointingHand).clicked()
                         || (by_key && current == index)
                     {
@@ -733,7 +733,7 @@ fn timing(ui: &Ui, p: Palette, r: Rect, job: &JobRecord, s: &Settings, font: Fon
             f
         } else {
             ui.ctx()
-                .animate_value_with_time(Id::new(("elapsed", &job.id)), f, 0.2)
+                .animate_value_with_time(Id::unique(("elapsed", &job.id)), f, 0.2)
         };
         let color = if f >= 0.9 { p.accent } else { p.secondary };
         let top = y + if r.height() <= 28. { 8. } else { 10. };
@@ -746,11 +746,15 @@ fn timing(ui: &Ui, p: Palette, r: Rect, job: &JobRecord, s: &Settings, font: Fon
             color,
         );
     }
-    ui.interact(ui.max_rect(), ui.id().with("cell-tip"), Sense::hover())
-        .on_hover_ui(|ui| {
-            let (elapsed, limit) = time_pair(job, true);
-            ui.label(format!("{elapsed} elapsed · {limit} limit"));
-        });
+    ui.interact(
+        ui.max_rect(),
+        ui.scope_id().with("cell-tip"),
+        Sense::hover(),
+    )
+    .on_hover_ui(|ui| {
+        let (elapsed, limit) = time_pair(job, true);
+        ui.label(format!("{elapsed} elapsed · {limit} limit"));
+    });
 }
 
 fn peer_link(ui: &Ui, p: Palette, r: Rect, placement: &Placement, peer: &str) -> bool {
@@ -775,8 +779,8 @@ fn peer_link(ui: &Ui, p: Palette, r: Rect, placement: &Placement, peer: &str) ->
     label.wrap = TextWrapping::truncate_at_width(r.width());
     let text = ui.painter().layout_job(label);
     let rect = area(r.left(), r.center().y, text.size().x, 22.);
-    let hit = ui.interact(rect, ui.id().with(("peer", peer)), Sense::click());
-    hit.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, text.text()));
+    let hit = ui.interact(rect, ui.scope_id().with(("peer", peer)), Sense::click());
+    hit.widget_info(|| WidgetInfo::labeled(Role::Link, true, text.text()));
     if hit.hovered() || hit.has_focus() {
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 2.5, (1., p.ink(role)));
@@ -893,8 +897,12 @@ fn cell(
         }
     }
     if let Some(t) = tip {
-        ui.interact(ui.max_rect(), ui.id().with("cell-tip"), Sense::hover())
-            .on_hover_text(t);
+        ui.interact(
+            ui.max_rect(),
+            ui.scope_id().with("cell-tip"),
+            Sense::hover(),
+        )
+        .on_hover_text(t);
     }
     None
 }
@@ -980,8 +988,8 @@ mod tests {
                     screen_rect: Some(area(0., 0., 1240., 300.)),
                     ..Default::default()
                 };
-                let frame = ctx.run(input, |ctx| {
-                    CentralPanel::default().frame(Frame::NONE).show(ctx, |ui| {
+                let frame = crate::ui::test_frame(&ctx, input, |ui| {
+                    CentralPanel::default().frame(Frame::NONE).show(ui, |ui| {
                         queue.table(ui, Palette::new(false), &s);
                     });
                 });

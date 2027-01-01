@@ -289,16 +289,16 @@ impl App {
                 }
             } else if !self.queue.dismiss_cancellation() {
                 if ctx.memory(|m| {
-                    m.has_focus(Id::new(SEARCH)) || m.had_focus_last_frame(Id::new(SEARCH))
+                    m.has_focus(Id::unique(SEARCH)) || m.had_focus_last_frame(Id::unique(SEARCH))
                 }) {
-                    ctx.memory_mut(|m| m.surrender_focus(Id::new(SEARCH)));
+                    ctx.memory_mut(|m| m.surrender_focus(Id::unique(SEARCH)));
                 } else {
                     self.act(ctx, Action::Close)
                 }
             }
             return;
         }
-        if self.modal.is_some() || self.page.is_some() || ctx.wants_keyboard_input() {
+        if self.modal.is_some() || self.page.is_some() || ctx.egui_wants_keyboard_input() {
             return;
         }
         if key(Key::Slash) {
@@ -328,7 +328,7 @@ impl App {
                 && self.queue.selected_index().is_some()
             {
                 self.queue.reveal = true;
-                let menu = Id::new(("row-menu", id));
+                let menu = Id::unique(("row-menu", id));
                 ctx.data_mut(|d| d.insert_temp(menu.with("focused-action"), 0usize));
                 Popup::open_id(ctx, menu);
             }
@@ -389,7 +389,7 @@ impl App {
             return;
         }
         let mut undo = false;
-        Area::new(Id::new("toasts"))
+        Area::new(Id::unique("toasts"))
             .anchor(Align2::RIGHT_BOTTOM, vec2(-20., -52.))
             .order(Order::Tooltip)
             .fade_in(false)
@@ -432,19 +432,21 @@ impl App {
         }
     }
 
-    fn render(&mut self, ctx: &Context) {
+    fn render(&mut self, root: &mut egui::Ui) {
+        let ctx = &root.ctx().clone();
         self.poll();
         let before = self.settings.clone();
         self.keyboard(ctx);
         let p = Palette::current(ctx, &self.settings);
         if self.applied != (p.light, self.settings.accent) {
             p.apply(ctx);
+            root.set_style(ctx.global_style());
             self.applied = (p.light, self.settings.accent);
         }
+        let panel = CentralPanel::default().frame(Frame::NONE.fill(p.canvas));
         if let Some(section) = self.page.as_mut() {
-            let action = CentralPanel::default()
-                .frame(Frame::NONE.fill(p.canvas))
-                .show(ctx, |ui| {
+            let action = panel
+                .show(root, |ui| {
                     ui::settings::show(
                         ui,
                         p,
@@ -459,7 +461,7 @@ impl App {
                 self.act(ctx, a)
             }
         } else {
-            self.jobs(ctx, p);
+            self.jobs(root, p, panel);
         }
         if before != self.settings {
             self.backend.preferences(&self.settings);
@@ -469,10 +471,10 @@ impl App {
         ctx.request_repaint_after(Duration::from_secs(1));
     }
 
-    fn jobs(&mut self, ctx: &Context, p: Palette) {
-        let main = CentralPanel::default()
-            .frame(Frame::NONE.fill(p.canvas))
-            .show(ctx, |ui| self.queue.show(ui, p, &mut self.settings))
+    fn jobs(&mut self, root: &mut egui::Ui, p: Palette, panel: CentralPanel) {
+        let ctx = &root.ctx().clone();
+        let main = panel
+            .show(root, |ui| self.queue.show(ui, p, &mut self.settings))
             .inner;
         if let Some(action) = main {
             self.act(ctx, action)
@@ -507,8 +509,8 @@ impl App {
 }
 
 impl eframe::App for App {
-    fn update(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
-        ctx.input(|input| {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        root.ctx().input(|input| {
             let viewport = input.viewport();
             if let Some(max) = viewport.maximized {
                 self.settings.maximized = max;
@@ -525,7 +527,7 @@ impl eframe::App for App {
                 }
             }
         });
-        self.render(ctx);
+        self.render(root);
     }
 
     fn on_exit(&mut self) {

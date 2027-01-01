@@ -34,7 +34,7 @@ impl Queue {
             let line = bounds.shrink2(vec2(20., 0.));
             if fit(&strip, line, message, medium(12.5), p.secondary, false) {
                 strip
-                    .interact(line, Id::new("gpu-error"), Sense::hover())
+                    .interact(line, Id::unique("gpu-error"), Sense::hover())
                     .on_hover_text(message);
             }
             return None;
@@ -106,7 +106,7 @@ impl Queue {
         cell: Rect,
         card: &GpuSlot,
     ) -> Option<String> {
-        let id = Id::new(("gpu", &card.node, card.index));
+        let id = Id::unique(("gpu", &card.node, card.index));
         let paint = ui.painter();
         if self.selected.as_ref().is_some_and(|job| {
             card.owner_job.as_ref() == Some(job) || card.guest_job.as_ref() == Some(job)
@@ -196,7 +196,7 @@ impl Queue {
                     .interact(row, id.with((role, job)), Sense::click())
                     .on_hover_cursor(CursorIcon::PointingHand)
                     .on_hover_text(&label);
-                hit.widget_info(|| WidgetInfo::labeled(WidgetType::Link, true, &label));
+                hit.widget_info(|| WidgetInfo::labeled(Role::Link, true, &label));
                 let active = self.selected.as_ref() == Some(job);
                 let hot = hit.hovered() || hit.has_focus();
                 if hot {
